@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Play Awesome Games</title>
+<style>
+  :root{color-scheme:dark}
+  body{margin:0;background:#12100e;color:#eee;font:16px/1.5 system-ui,sans-serif}
+  main{max-width:880px;margin:0 auto;padding:48px 20px}
+  h1{margin:0 0 32px;color:#e8c45a}
+  ul{list-style:none;margin:0;padding:0;display:grid;gap:16px;grid-template-columns:repeat(auto-fill,minmax(240px,1fr))}
+  a{display:block;height:100%;box-sizing:border-box;padding:20px;border:1px solid #4a3b28;border-radius:10px;background:#1c1713;color:inherit;text-decoration:none}
+  a:hover,a:focus-visible{border-color:#e8c45a}
+  h2{margin:0 0 8px;font-size:20px}
+  p{margin:0;color:#aaa;font-size:14px}
+</style>
+</head>
+<body>
+<main>
+  <h1>Play Awesome Games</h1>
+  <ul id="list"></ul>
+</main>
+<script>
+const list = document.getElementById('list');
+fetch('/games.json')
+  .then(r => r.json())
+  .then(games => {
+    for (const g of games) {
+      const li = document.createElement('li'), a = document.createElement('a');
+      const h = document.createElement('h2'), p = document.createElement('p');
+      a.href = `/games/${g.slug}/`;
+      h.textContent = g.title;
+      p.textContent = g.description;
+      a.append(h, p); li.append(a); list.append(li);
+    }
+  })
+  .catch(() => { list.textContent = 'Could not load the game list.'; });
+</script>
+</body>
+</html>

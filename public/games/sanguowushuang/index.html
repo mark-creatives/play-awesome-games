@@ -1,0 +1,1813 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>三国无双 · 七战天下 3D</title>
+<style>
+  html,body{margin:0;height:100%;background:#111;overflow:hidden;font-family:"Songti SC","STSong","SimSun",serif;color:#eee;user-select:none}
+  canvas{display:block;position:fixed;left:0;top:0}
+  #ov{overflow:auto;position:fixed;inset:0;background:radial-gradient(ellipse at center,rgba(40,25,15,.94),rgba(8,6,4,.97));display:flex;flex-direction:column;align-items:center;justify-content:safe center;gap:16px;text-align:center;padding:20px;box-sizing:border-box}
+  #ov h1{font-size:64px;margin:0;letter-spacing:12px;color:#e8c45a;text-shadow:0 0 18px #a33}
+  #ov h2{font-size:40px;margin:0;color:#e8c45a;letter-spacing:6px}
+  #ov p{margin:0;color:#bbb;line-height:1.8;max-width:760px}
+  #ov .story p{color:#eadfc8;font-size:20px}
+  .row{display:flex;gap:14px;flex-wrap:wrap;justify-content:center}
+  .card{border:2px solid #555;padding:12px 16px;cursor:pointer;width:150px;background:#1c1713}
+  .card:hover{border-color:#e8c45a}
+  .card.sel{border-color:#e8c45a;background:#3a2c1a;box-shadow:0 0 14px #a73}
+  .card.lock{opacity:.35;cursor:not-allowed}
+  .card b{font-size:24px;display:block;margin-bottom:4px}
+  .card small{color:#aaa;font-size:12px;display:block;line-height:1.4}
+  .btn{border:2px solid #e8c45a;background:#3a1d14;color:#e8c45a;padding:10px 34px;font-size:22px;font-family:inherit;cursor:pointer;letter-spacing:4px}
+  .btn:hover{background:#5a2c1c}
+  .btn.lock{opacity:.35;cursor:not-allowed}
+  .btn.small{font-size:16px;padding:6px 20px;letter-spacing:2px}
+  .btn.on{background:#8a3a1c;color:#fff}
+  .map{width:min(94vw,920px);border:3px solid #6b4a2a;box-shadow:0 0 30px #000;background:#6f98ad}
+  .map text{font-family:"Songti SC","STSong",serif;paint-order:stroke;stroke:#f1e6c4;stroke-width:3px;stroke-linejoin:round}
+  .perks{display:flex;gap:10px;flex-wrap:wrap;justify-content:center;font-size:14px;color:#e8c45a}
+  .perks span{border:1px solid #6b4a2a;padding:4px 10px;background:#1c1713}
+  .hidden{display:none!important}
+  .help{font-size:14px!important}
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<canvas id="c"></canvas>
+<div id="ov"></div>
+<script src="three.min.js"></script>
+<script>
+'use strict';
+const cv=document.getElementById('c'),ctx=cv.getContext('2d'),ov=document.getElementById('ov');
+let W,H;function resize(){W=cv.width=innerWidth;H=cv.height=innerHeight}resize();addEventListener('resize',resize);
+const rand=(a,b)=>a+Math.random()*(b-a);
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+const angDiff=(a,b)=>{let d=a-b;while(d>Math.PI)d-=2*Math.PI;while(d<-Math.PI)d+=2*Math.PI;return d};
+
+// ---------- audio (tiny synth, no assets) ----------
+let AC=null;
+function sfx(f,d,type='square',v=0.05,slide=0){
+  try{AC=AC||new (window.AudioContext||window.webkitAudioContext)();
+    const o=AC.createOscillator(),g=AC.createGain();o.type=type;o.frequency.value=f;
+    if(slide)o.frequency.exponentialRampToValueAtTime(Math.max(30,f+slide),AC.currentTime+d);
+    g.gain.value=v;g.gain.exponentialRampToValueAtTime(0.0001,AC.currentTime+d);
+    o.connect(g);g.connect(AC.destination);o.start();o.stop(AC.currentTime+d);}catch(e){}
+}
+
+// ---------- save ----------
+const SAVEK='sgws_v2';
+let save=JSON.parse(localStorage.getItem(SAVEK)||'null')||{cleared:[],ko:{}};
+save.bag=save.bag||[];save.eq=save.eq||{};save.rec=save.rec||[];save.party=save.party||[];save.diff=save.diff??1;save.siege=save.siege||[];save.threat=save.threat||null;save.threatIgnored=!!save.threatIgnored;save.lub=!!save.lub||save.cleared.includes(1);
+const DIFFS=[{n:'普通',hp:1,dm:1,sp:1,ag:1,n2:1,sv:1,g:0},{n:'困难',hp:2.1,dm:1.9,sp:1.7,ag:1.4,n2:1.5,sv:1.15,g:1},{n:'修罗',hp:3.4,dm:3.0,sp:2.4,ag:1.9,n2:2.1,sv:1.3,g:2}];
+const D=()=>DIFFS[save.diff]||DIFFS[1];
+const persist=()=>localStorage.setItem(SAVEK,JSON.stringify(save));
+// ---------- equipment ----------
+const RAR=[{n:'普通',c:'#cccccc',k:1,x:0xcccccc},{n:'精良',c:'#66ccff',k:1.6,x:0x66ccff},{n:'稀世',c:'#cc88ff',k:2.3,x:0xcc88ff},{n:'传说',c:'#ffaa33',k:3.2,x:0xffaa33}];
+const SLOTS={w:{n:'兵器',names:['铁刀','钢枪','长戟','宝剑']},a:{n:'铠甲',names:['皮甲','铁甲','明光铠','龙鳞甲']},c:{n:'宝物',names:['玉佩','战鼓','兵符','虎符']}};
+const STN={dm:'攻击',hp:'生命',spd:'移速',cdr:'技能冷却',mu:'无双积蓄'};
+const STW={dm:1.5,hp:1,spd:1.5,cdr:1.2,mu:1};
+const gv=(b,k)=>Math.max(1,Math.round(b*k*(0.85+Math.random()*0.3)));
+function genGear(r,slot){
+  slot=slot||'wac'[Math.floor(Math.random()*3)];const k=RAR[r].k,st={};
+  if(slot==='w'){st.dm=gv(6,k);if(r>=2)st.mu=gv(4,k)}
+  else if(slot==='a'){st.hp=gv(8,k);if(r>=2)st.dm=gv(3,k)}
+  else{const o=['spd','cdr','mu'].sort(()=>Math.random()-.5),b={spd:3,cdr:4,mu:6};st[o[0]]=gv(b[o[0]],k);if(r>=1)st[o[1]]=gv(b[o[1]],k);if(r>=3)st.hp=gv(6,k)}
+  if(st.cdr)st.cdr=Math.min(st.cdr,30);
+  return{slot,r,st,name:RAR[r].n+'·'+SLOTS[slot].names[r]};
+}
+const gRate=it=>Object.entries(it.st).reduce((a,[k,v])=>a+v*(STW[k]||1),0);
+const gDesc=it=>Object.entries(it.st).map(([k,v])=>`${STN[k]}${k==='cdr'?'-':'+'}${v}%`).join(' ');
+function gearMul(hi){const m={dm:0,hp:0,spd:0,cdr:0,mu:0},e=save.eq[hi]||{};for(const sl in e)for(const k in e[sl].st)m[k]+=e[sl].st[k]/100;m.cdr=Math.min(0.4,m.cdr);return m}
+function rollR(lo,hi){const g=(typeof D==='function'?D().g:0)*0.12;let r=lo;while(r<hi&&Math.random()<0.35+g)r++;return r}
+function pickGear(it){
+  const hi=G.hero,cur=(save.eq[hi]||{})[it.slot];let eq=false;
+  if(!cur||gRate(it)>gRate(cur)){
+    const o=P.gm;if(cur)save.bag.push(cur);(save.eq[hi]=save.eq[hi]||{})[it.slot]=it;eq=true;
+    const n=gearMul(hi);P.gm=n;P.maxhp*=(1+n.hp)/(1+o.hp);P.hp*=(1+n.hp)/(1+o.hp);P.dm*=(1+n.dm)/(1+o.dm);P.spdm=1+n.spd;P.cdm=1-n.cdr;P.mum=1+n.mu;
+  }else save.bag.push(it);
+  if(save.bag.length>60){save.bag.sort((a,b)=>gRate(a)-gRate(b));save.bag.shift()}
+  G.loot.push(it);persist();
+  popText(P.x,P.y-46,it.name+(eq?' (已装备)':''),RAR[it.r].c);if(it.r>=2)banner('获得 '+it.name+'!');
+}
+function dropGear(x,y,it){drops.push({x:x+rand(-20,20),y:y+rand(-20,20),k:'gear',item:it})}
+function tryRecruit(e){
+  if(!e.name||save.rec.includes(e.name)||HEROES.some(h=>h.name===e.name))return;
+  if(Math.random()<(e.type==='boss'?0.55:0.4)){save.rec.push(e.name);if(save.party.length<4)save.party.push(e.name);persist();G.loot.push({rec:e.name});
+    setTimeout(()=>{banner('劝降成功!'+e.name+' 加入我军');say(e.name,'败军之将,愿效犬马之劳!')},300)}
+}
+function scatterSupplies(n){
+  const c=S.city;if(!c)return;const f=c.face,WW=S.world[0],WH=S.world[1];
+  let x0=f<0?160:c.cx+c.half+140,x1=f<0?c.cx-c.half-140:WW-160;if(P){x0=Math.max(x0,P.x-900);x1=Math.min(x1,P.x+900);if(x1<x0){x0=f<0?160:c.cx+c.half+140;x1=f<0?c.cx-c.half-140:WW-160}}
+  for(let i=0;i<n;i++){const x=rand(x0,x1),y=rand(200,WH-200);drops.push({x,y,k:'meat'});drops.push({x:x+26,y:y+10,k:'orb'});if(Math.random()<0.5)drops.push({x:x-24,y:y+14,k:'meat'})}
+}
+const heroLevel=i=>Math.min(30,1+Math.floor((save.ko[i]||0)/60));
+
+// ---------- data ----------
+const HEROES=[
+  {name:'关羽',desc:'青龙偃月刀 · 范围大 · 技能「青龙斩」冲刺劈砍',color:'#2e8b57',acc:'#173',hp:280,spd:205,dmg:1.1,reach:1.3,arcm:1.15,kbm:1,aspd:1.0,wl:40,skill:'dash',skillName:'青龙斩',skillCd:7,sk:{dist:300,w:90,dmg:2.3,kb:560}},
+  {name:'张飞',desc:'丈八蛇矛 · 血厚 · 击退强 · 技能「怒吼」震慑全场',color:'#3b3b46',acc:'#c33',hp:350,spd:195,dmg:1.35,reach:1.1,arcm:1,kbm:1.6,aspd:1.05,wl:36,skill:'roar',skillName:'怒吼',skillCd:12},
+  {name:'赵云',desc:'龙胆亮银枪 · 刺程远 · 技能「龙胆突刺」穿阵',color:'#dfe6f0',acc:'#48c',hp:250,spd:255,dmg:0.95,reach:1.5,arcm:0.5,kbm:1,aspd:0.78,wl:38,skill:'dash',skillName:'龙胆突刺',skillCd:6,sk:{dist:400,w:55,dmg:2.7,kb:220,inv:true}},
+  {name:'曹操',desc:'倚天剑 · 攻速快 · 技能「剑气」三道穿透剑波',color:'#6a3d9a',acc:'#e8c45a',hp:290,spd:220,dmg:1.1,reach:1.0,arcm:1,kbm:1,aspd:0.8,wl:26,musouBonus:1.5,skill:'waves',skillName:'剑气',skillCd:6},
+  {name:'吕布',desc:'方天画戟 · 范围最大 · 技能「旋风戟」(通关第二日解锁)',color:'#a21',acc:'#fc4',hp:330,spd:225,dmg:1.5,reach:1.4,arcm:1.25,kbm:1.2,aspd:0.95,wl:42,skill:'spin',skillName:'旋风戟',skillCd:10,unlock:()=>save.lub},
+  {name:'黄忠',desc:'神臂弓 · 远程 · 技能「百步穿杨」贯穿射击(攻克官渡解锁)',color:'#b07a3a',acc:'#ddd',hp:260,spd:215,dmg:1.15,reach:1,arcm:1,kbm:1,aspd:1,wl:7,bow:true,skill:'snipe',skillName:'百步穿杨',skillCd:6,unlock:()=>save.cleared.includes(3)},
+];
+const isUnlocked=i=>!HEROES[i].unlock||HEROES[i].unlock();
+
+const STAGES=[
+{ day:'第一日',title:'广宗之战',sub:'黄巾之乱 · 公元184年',
+  intro:['汉室衰微,宦官专权,苍天已死的口号传遍天下。','巨鹿张角自称“天公将军”,黄巾数十万揭竿而起,烽火席卷八州。','你率义军奔赴广宗战场——','击破张宝、张梁两路守将,直取张角本阵!'],
+  outro:['张角病殁,黄巾主力溃散,中原暂安。','然朝廷威信尽失,各地豪杰趁势拥兵自重。','一个更大的乱世,才刚刚开始……'],
+  world:[3000,1900],bg:'#80783f',road:'#a2915a',tex:'#6e6633',
+  enemy:'黄巾军',ecol:'#d9b81a',acol:'#3a8a5a',
+  mix:{foot:.75,archer:.2,cav:0,shield:.05},
+  camps:[{name:'张宝',x:1000,y:450,col:'#c9a010',lbl:'黄巾左营'},{name:'张梁',x:1650,y:1450,col:'#b98a10',lbl:'黄巾右营'}],
+  boss:{name:'张角',x:2600,y:950,col:'#e0c020',hp:720,dmg:22,R:150,lbl:'张角本阵',summon:true},
+  allies:['刘备','张飞'],
+  say:{cap:[['张宝','苍天已死,黄天当立!杀光官军!'],['张梁','何方小贼,敢犯我黄巾军阵!']],
+       fall:[['刘备','张宝已伏诛!乘胜追击!'],['张飞','哈哈,痛快!还有谁敢来!']],
+       boss:['张角','吾乃天公将军,尔等螳臂当车!'],half:['张角','黄天之力,听我号令!众将士,上!'],down:['刘备','贼首已除,天下可安矣!']}},
+{ day:'第二日',title:'虎牢关之战',sub:'诸侯讨董 · 公元190年',
+  intro:['董卓入京,废少帝、鸩弘农王,焚洛阳、迁长安,天下切齿。','曹操矫诏传檄,十八路诸侯会盟于酸枣,共讨国贼。','董卓大军屯于虎牢关,西凉铁骑天下闻名,更有飞将吕布镇守。','你将代表联军先锋,强攻虎牢关——','斩华雄、破徐荣,会一会天下无双的吕布!'],
+  outro:['虎牢关一战,吕布败退,联军士气大振。','然而诸侯各怀鬼胎,迟迟不进,董卓火烧洛阳挟帝西迁。','联军瓦解,诸侯割据之势已成……'],
+  world:[3400,1900],bg:'#6c6048',road:'#8c7a58',tex:'#5a4f3a',
+  enemy:'西凉军',ecol:'#8a2a22',acol:'#3a74a8',
+  mix:{foot:.5,archer:.2,cav:.18,shield:.12},
+  camps:[{name:'华雄',x:1000,y:560,col:'#7a1c14',lbl:'汜水关'},{name:'徐荣',x:1650,y:1400,col:'#6a2a18',lbl:'西凉军营'},{name:'李傕',x:2300,y:620,col:'#5a2230',lbl:'虎牢关'}],
+  boss:{name:'吕布',x:3000,y:950,col:'#b01818',hp:1100,dmg:26,R:150,charger:true,lbl:'吕布本阵'},
+  allies:['刘备','关羽','张飞','孙坚'],
+  say:{cap:[['华雄','来将通名!我必叫你有来无回!'],['徐荣','西凉铁骑在此,谁敢过关?'],['李傕','关隘险固,联军岂能攻破!']],
+       fall:[['关羽','华雄之首,在此!(温酒尚热)'],['曹操','徐荣已破!虎牢关就在眼前!'],['孙坚','关门已破,杀入关内!']],
+       boss:['吕布','哈哈哈!天下谁人能挡我吕奉先?!'],half:['吕布','有点意思……让你见识方天画戟!'],down:['曹操','吕布败走!董贼再无屏障!']}},
+{ day:'第三日',title:'赤壁之战',sub:'火烧连环 · 公元208年',
+  intro:['曹操北定中原,南下荆州,兵锋直指江东,号称八十三万大军。','孙权、刘备结盟,周瑜统率,以不足三万之兵屯于赤壁。','曹军北人不习水战,以铁索连舟。黄盖诈降,诸葛亮借东风。','今夜江上起火——','击破曹军水寨,直取曹操本阵!'],
+  outro:['东风骤起,火烧连营,曹军八十万化为灰烬。','曹操败走华容,北方大军折损过半。','天下三分之势,自此而成。','魏、蜀、吴,三国鼎立,英雄们的故事仍将继续……'],
+  world:[3600,2000],bg:'#58694a',road:'#7c7a52',tex:'#4c5c40',water:true,
+  enemy:'曹军',ecol:'#3a5fa8',acol:'#c04a38',
+  mix:{foot:.41,archer:.27,cav:.18,shield:.14},
+  camps:[{name:'蔡瑁',x:1050,y:520,col:'#2a4a8a',lbl:'水寨·左'},{name:'张允',x:1750,y:1450,col:'#2a3a7a',lbl:'水寨·右'},{name:'徐晃',x:2400,y:650,col:'#2a5a8a',lbl:'连环战船'}],
+  boss:{name:'曹操',x:3200,y:980,col:'#25358a',hp:1000,dmg:24,R:150,summon:true,lbl:'曹军中军'},
+  allies:['周瑜','黄盖','孙权'],fire:2,
+  say:{cap:[['蔡瑁','我乃荆州水军都督,江东小儿何足道哉!'],['张允','铁索连舟,稳如平地!尽管来战!'],['徐晃','来者何人,休想踏入我军中军!']],
+       fall:[['周瑜','水寨已破!诸葛先生,可借东风了!'],['黄盖','火船已备!点火!'],['周瑜','全军压上,不可放走曹操!']],
+       fire:['诸葛亮','东风起矣!诸君,火攻!'],
+       boss:['曹操','竖子安敢!孤纵横天下二十年,岂惧尔等!'],half:['曹操','来人!给我拦住他们!'],down:['周瑜','曹贼败走!江东安矣!']}},
+{ day:'第四日',title:'官渡之战',sub:'以少胜多 · 公元200年',
+  intro:['袁绍据河北四州,拥兵十万,挥师南下,欲一举灭曹。','曹操兵少粮缺,困守官渡。谋士许攸来投,献策奇袭乌巢——袁军的粮草尽囤于此。','你将先破白马、延津之敌,再焚乌巢粮仓,最后直取袁绍中军!'],
+  outro:['乌巢大火冲天,袁军军心崩溃,十万大军土崩瓦解。','曹操一战奠定北方霸业,天下的棋局,也因此改写……'],
+  world:[4400,2600],bg:'#8a8548',road:'#a39460',tex:'#76713c',sky:0xd8cda0,tc1:0x6b8a3a,tc2:0x7a9a44,mc:0x8a8a62,
+  enemy:'袁军',ecol:'#c08a2a',acol:'#3a5fa8',helm:'cone',
+  mix:{foot:.5,archer:.22,cav:.16,shield:.12},
+  camps:[{name:'颜良',x:1100,y:620,col:'#a87a20',lbl:'白马'},{name:'文丑',x:1900,y:1950,col:'#9a6a18',lbl:'延津'},{name:'张郃',x:2700,y:700,col:'#8a5a14',lbl:'官渡前营'},{name:'淳于琼',x:3300,y:1900,col:'#7a4a10',lbl:'乌巢粮仓'}],
+  boss:{name:'袁绍',x:4000,y:1300,col:'#c09020',hp:1250,dmg:26,R:150,summon:true,lbl:'袁绍中军'},
+  allies:['曹操','许褚','张辽'],fire:99,fireCamp:3,
+  say:{cap:[['颜良','河北上将颜良在此,谁敢一战!'],['文丑','延津渡口,有来无回!'],['张郃','官渡乃我军囊中之物!'],['淳于琼','粮仓重地,谁敢擅闯!']],
+       fall:[['曹操','颜良已斩!全军压上!'],['许褚','文丑授首!下一处!'],['曹操','前营已破,袁绍不足惧也!'],['许攸','乌巢粮仓已焚!袁军必败!']],
+       fire:['许攸','乌巢起火了!袁军粮草尽毁!'],
+       boss:['袁绍','我四世三公,岂败于曹阿瞒之手!'],half:['袁绍','众将何在?!给我顶住!'],down:['曹操','袁本初败矣!河北可定!']}},
+{ day:'第五日',title:'长坂坡之战',sub:'七进七出 · 公元208年',
+  intro:['曹操大军追至荆州,刘备携十万百姓仓皇南逃,在长坂坡被曹军精骑追上。','虎豹骑来去如风,百姓与家眷失散于乱军之中。','在广阔的平原上杀出一条血路——击退曹军四路追兵,斩杀追击的统帅,为刘备争取撤退的时间!','提示:此战骑兵极多,战马最能发挥作用。'],
+  outro:['长坂坡一役,众将拼死血战,护送刘备与幼主逃出生天。','刘备转投江夏,联合东吴的大幕就此拉开……'],
+  world:[4600,2600],bg:'#9a8a58',road:'#b0a070',tex:'#857648',sky:0xb8b8c0,tc1:0x6a7a40,tc2:0x778a48,mc:0x84826a,
+  enemy:'曹军',ecol:'#3a5fa8',acol:'#3a8a5a',helm:'plume',
+  mix:{foot:.28,archer:.2,cav:.42,shield:.1},
+  camps:[{name:'夏侯惇',x:1150,y:560,col:'#2a4a8a',lbl:'追兵·前锋'},{name:'曹洪',x:1950,y:2000,col:'#2a3a7a',lbl:'追兵·左翼'},{name:'文聘',x:2800,y:620,col:'#2a5a8a',lbl:'追兵·右翼'},{name:'许褚',x:3500,y:1950,col:'#1a3a7a',lbl:'曹军后队'}],
+  boss:{name:'曹纯',x:4200,y:1300,col:'#2a4a8a',hp:1150,dmg:27,R:140,charger:true,lbl:'虎豹骑本阵'},
+  allies:['刘备','张飞'],
+  say:{cap:[['夏侯惇','刘备休走!留下人头!'],['曹洪','百姓累赘,杀光他们!'],['文聘','前面就是长坂桥,挡我者死!'],['许褚','主公有令,不可放走刘备!']],
+       fall:[['张飞','燕人张飞在此!谁敢来战!'],['刘备','诸位将军,拜托了!'],['张飞','杀得痛快!再来!'],['刘备','只差最后一关了!']],
+       boss:['曹纯','虎豹骑出击!一个也别放过!'],half:['曹纯','骑兵,给我冲散他们!'],down:['刘备','追兵已退!百姓得救了!']}},
+{ day:'第六日',title:'夷陵之战',sub:'火烧连营 · 公元222年',
+  intro:['关羽失荆州,刘备怒而伐吴,率大军东下,连营七百里于夷陵山林之间。','东吴大都督陆逊坚守不战,待蜀军师老兵疲,战机已至。','你将率吴军趁夜火攻,逐营破之——烧尽连营,直取蜀军中军!'],
+  outro:['夏日东风,火借风势,蜀军连营数十座尽成灰烬。','刘备败走白帝城,蜀汉元气大伤,三国格局自此再无大变……'],
+  world:[4800,2800],bg:'#4e6a3a',road:'#76704a',tex:'#40582f',sky:0xd49a70,tc1:0x2f5a30,tc2:0x3a6a38,mc:0x4a6a50,dense:true,
+  enemy:'蜀军',ecol:'#2f7a4a',acol:'#c04a38',helm:'hat',
+  mix:{foot:.42,archer:.25,cav:.1,shield:.23},
+  camps:[{name:'冯习',x:1200,y:700,col:'#2a6a3a',lbl:'连营·一'},{name:'张南',x:2000,y:2100,col:'#1f5a30',lbl:'连营·二'},{name:'傅彤',x:2900,y:650,col:'#2f7a4a',lbl:'连营·三'},{name:'吴班',x:3600,y:2050,col:'#1a4a2a',lbl:'连营·四'}],
+  boss:{name:'刘备',x:4400,y:1400,col:'#2f6a3a',hp:1200,dmg:25,R:150,summon:true,lbl:'蜀军中军'},
+  allies:['陆逊','朱然','潘璋'],fire:2,
+  say:{cap:[['冯习','吴狗休想动我连营一根草木!'],['张南','为关将军报仇!杀!'],['傅彤','蜀军死战,宁死不退!'],['吴班','陛下就在后面,绝不让路!']],
+       fall:[['陆逊','第一营已破!准备火攻!'],['朱然','连营相连,一烧俱烧!'],['陆逊','乘胜追击,不给他们喘息!'],['潘璋','直取蜀军大营!']],
+       fire:['陆逊','东风正劲!点火,烧连营!'],
+       boss:['刘备','朕与关羽、张飞桃园结义,此仇必报!'],half:['刘备','将士们,随朕杀出重围!'],down:['陆逊','蜀军大败!此战功成!']}},
+{ day:'第七日',title:'五丈原之战',sub:'星落秋风 · 公元234年',
+  intro:['诸葛亮六出祁山,率蜀军屯于五丈原,与司马懿隔渭水对峙。','魏军坚壁不出,蜀军粮草日绌,丞相病体日重。','你将率魏军出击,破蜀军四营,迎战一代名相诸葛亮!','提示:这是最大的战场,请善用战马与战鼓。'],
+  outro:['秋风五丈原,星陨军中,诸葛亮病逝,蜀军悄然退兵。','死诸葛走生仲达——三国鼎立的最后一幕,缓缓落下……'],
+  world:[5200,3000],bg:'#7a7a64',road:'#9a9070',tex:'#68685a',sky:0xc8c0b0,tc1:0x5a6a3a,tc2:0x66783f,mc:0x7a7466,
+  enemy:'蜀军',ecol:'#2f7a4a',acol:'#3a5fa8',helm:'plume',
+  mix:{foot:.38,archer:.28,cav:.12,shield:.22},
+  camps:[{name:'魏延',x:1250,y:700,col:'#2a6a3a',lbl:'祁山前营'},{name:'姜维',x:2100,y:2300,col:'#1f5a30',lbl:'渭水南营'},{name:'马岱',x:3000,y:650,col:'#2f7a4a',lbl:'木门道'},{name:'王平',x:3900,y:2200,col:'#1a4a2a',lbl:'五丈原前营'}],
+  boss:{name:'诸葛亮',x:4800,y:1500,col:'#2a6a4a',hp:1350,dmg:28,R:200,summon:true,lbl:'蜀军中军'},
+  allies:['司马懿','郭淮','夏侯霸'],
+  say:{cap:[['魏延','魏军来犯,正中我意!'],['姜维','丞相神机妙算,尔等插翅难飞!'],['马岱','木门道乃我军天险!'],['王平','此处是蜀军咽喉,谁敢来战!']],
+       fall:[['司马懿','蜀军前营已破,继续进攻!'],['郭淮','渭水南营已陷!'],['司马懿','诸葛亮,你的时日无多了!'],['郭淮','只剩中军了!']],
+       boss:['诸葛亮','吾夜观天象,汉室虽危,吾亦尽力一战!'],half:['诸葛亮','八卦阵,起!'],down:['司马懿','孔明已逝……蜀军退矣!']}},
+];
+// bigger battlefields for the first three stages
+STAGES.slice(0,3).forEach(st=>{const kx=1.45,ky=1.3;st.world=[Math.round(st.world[0]*kx),Math.round(st.world[1]*ky)];
+  st.camps.forEach(c=>{c.x=Math.round(c.x*kx);c.y=Math.round(c.y*ky)});st.boss.x=Math.round(st.boss.x*kx);st.boss.y=Math.round(st.boss.y*ky)});
+
+
+const SG={
+ chang:{cmd:'董卓',offs:['李儒','郭汜'],ecol:'#8a2a22',bg:'#7a6a50',road:'#9a8a60',tex:'#665a40',sky:0xc8b898,sub:'董卓据守 · 公元192年',b:'董卓迁都长安,筑城自固,倒行逆施,天下共愤。'},
+ luo:{cmd:'高顺',offs:['胡轸','樊稠'],ecol:'#a8352a',bg:'#857a58',road:'#a09468',tex:'#706646',sky:0xd0c0a0,sub:'洛阳围城 · 公元191年',b:'洛阳宫阙残破,西凉旧部仍据城顽抗。'},
+ xu:{cmd:'夏侯渊',offs:['乐进','于禁'],ecol:'#3a5fa8',bg:'#7f8a52',road:'#a09a68',tex:'#6c7648',sky:0xd0d4b8,sub:'许都攻略 · 公元196年',b:'许昌是天子所在的新都,曹军精锐驻守,城防严密。'},
+ ye:{cmd:'袁尚',offs:['审配','逢纪'],ecol:'#c08a2a',bg:'#8a8548',road:'#a39460',tex:'#76713c',sky:0xd8cda0,sub:'邺城之战 · 公元204年',b:'邺城是河北重镇,审配誓死守城,漳水环绕。'},
+ xiang:{cmd:'刘表',offs:['蒯越','文聘'],ecol:'#8a8a7a',bg:'#6e8a52',road:'#8f9468',tex:'#5e7646',sky:0xc4d0c0,tc1:0x3f6a3c,sub:'襄阳之战 · 公元208年',b:'襄阳城坚池深,荆州水陆要冲,历来易守难攻。'},
+ jian:{cmd:'吕蒙',offs:['甘宁','凌统'],ecol:'#c04a38',bg:'#5e7a52',road:'#8a8a62',tex:'#4e6a44',sky:0xd0c0b0,tc1:0x3f6a3c,sub:'建业之战 · 公元229年',b:'建业临江而建,东吴水军精锐尽出。'},
+ cheng:{cmd:'刘璋',offs:['张任','严颜'],ecol:'#2f7a4a',bg:'#6a7a4a',road:'#8a8a5e',tex:'#5a6a3e',sky:0xc8d4b0,tc1:0x3f6a3c,sub:'成都之战 · 公元214年',b:'成都沃野千里,天府之国,蜀道艰险,守军以逸待劳。'},
+ han:{cmd:'张鲁',offs:['杨昂','杨任'],ecol:'#6a5aa8',bg:'#7a7a64',road:'#9a9070',tex:'#68685a',sky:0xc8c0b0,mc:0x7a7466,sub:'汉中之战 · 公元215年',b:'汉中据险而守,阳平关易守难攻,五斗米道信徒死战不退。'}};
+function mkSiegeStage(c){
+  const d=SG[c.id],W=3600,H=2200;
+  return{day:'攻城战',title:c.name+'攻略战',sub:d.sub,
+    intro:[d.b,'城门坚固,城头箭手密布,守军会不断出城迎战。','城墙无法翻越!按 F 令冲车与投石机出动攻破城门——城头有箭塔、弩车、投石机,小心还击。入城后斩杀守将 '+d.cmd+'!'],
+    outro:[c.name+' 城门洞开,'+d.cmd+' 兵败,城池易主。','城头换上了我军的旗帜。'],
+    world:[W,H],bg:d.bg,road:d.road,tex:d.tex,sky:d.sky,tc1:d.tc1||0x587a35,tc2:d.tc2||0x4a7a35,mc:d.mc||0x8a8a62,
+    enemy:'守军',ecol:d.ecol,acol:'#3a74a8',helm:'cone',mix:{foot:.5,archer:.28,cav:.08,shield:.14},
+    camps:[],boss:{name:d.cmd,x:W-700,y:H/2,col:d.ecol,hp:1100,dmg:25,R:150,summon:true,lbl:c.name},
+    allies:['刘备','张飞','关羽'],siege:true,cityName:c.name,offs:d.offs.map(n=>({name:n,col:d.ecol})),city:{cx:W-700,cy:H/2,face:-1,half:300,th:20,gap:58},
+    say:{cap:[],fall:[],boss:[d.cmd,'守住城池!一步也不许退!'],half:[d.cmd,'弓箭手,放箭!'],down:['刘备',c.name+'已下!']}};
+}
+function mkDefStage(base,name){
+  const W=3000,H=2000;
+  return{...base,defend:true,siege:false,day:'守城战',title:name+'保卫战',sub:'敌军来袭',
+    intro:['探马来报:'+(base.enemy||'敌军')+'大举来袭,直扑 '+name+'!','守住城门,击退一波又一波敌军,最后斩杀敌军主帅。','城门耐久见屏幕上方,敌人越多损耗越快。善用战鼓与友军,别让敌兵围住城门!'],
+    outro:['敌军溃退,'+name+' 安然无恙。','城头旗帜依旧,百姓欢呼雀跃。'],
+    world:[W,H],camps:[],boss:{...base.boss,x:W-300,y:H/2,hp:Math.round(base.boss.hp*0.85)},fire:undefined,fireCamp:undefined,
+    offs:base.offs||base.camps.map(c=>({name:c.name,col:c.col})),cityName:name,city:{cx:700,cy:H/2,face:1,half:300,th:20,gap:58},
+    say:{cap:[],fall:[],boss:base.say.boss,half:base.say.half,down:base.say.down}};
+}
+
+const BOSS_SKILLS={张角:['slam','volley','summon'],吕布:['slam','charge','whirl','wave'],曹操:['slam','wave','volley','summon','fire'],袁绍:['slam','volley','summon','wave'],曹纯:['charge','whirl','leap','slam'],刘备:['slam','wave','summon','whirl'],诸葛亮:['volley','wave','slam','summon','leap','fire','fire'],董卓:['slam','whirl','summon','leap'],高顺:['charge','whirl','slam'],夏侯渊:['wave','leap','charge','slam'],袁尚:['volley','slam','summon'],刘表:['volley','slam','summon'],吕蒙:['wave','leap','volley','fire'],刘璋:['volley','summon','slam'],张鲁:['volley','wave','summon','slam']};
+const SKN0=1;const SKN={fire:'火计',slam:'裂地击',charge:'冲锋',whirl:'旋风斩',leap:'跳斩',volley:'箭雨',wave:'气刃',summon:'召集'};
+const ENN={tower:'箭塔',ballista:'弩车',catapult:'投石机',ram:'冲车'};
+// ---------- globals ----------
+const keys={};let mouse={x:0,y:0,l:false,r:false};
+let G={running:false,paused:false,over:null,hero:0,stage:0};
+let S,P,enemies,allies,drops,fx,texts,camps,cam,ko,combo,comboT,time,bossE,shake,projectiles,fires,fireOn,fireT,fallen,hitstop,toast,bannerS,bannerT,last=performance.now();
+addEventListener('keydown',e=>{keys[e.code]=true;
+  if(['Space','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.code))e.preventDefault();
+  if(e.code==='KeyP'&&G.running&&!G.over)G.paused=!G.paused;
+  if(e.code==='Enter'){ if(!ov.classList.contains('hidden')){if(window.__cb)window.__cb()} else if(G.over)endBattle(); }});
+addEventListener('keyup',e=>keys[e.code]=false);
+cv.addEventListener('mousemove',e=>{mouse.x=e.clientX;mouse.y=e.clientY});
+cv.addEventListener('mousedown',e=>{if(e.button===0)mouse.l=true;if(e.button===2)mouse.r=true});
+addEventListener('mouseup',e=>{if(e.button===0)mouse.l=false;if(e.button===2)mouse.r=false});
+cv.addEventListener('contextmenu',e=>e.preventDefault());
+
+// ---------- overlay screens ----------
+function html(h,cb){ov.innerHTML=h;ov.classList.remove('hidden');window.__cb=cb||null}
+function hide(){ov.classList.add('hidden');window.__cb=null}
+function showMain(){
+  save.threatIgnored=save.threatIgnored;
+  G.running=false;wipeBattle();
+  const hs=HEROES.map((h,i)=>{const ok=isUnlocked(i);
+    return `<div class="card ${ok?'':'lock'} ${G.hero===i?'sel':''}" onclick="${ok?`selHero(${i})`:''}"><b style="color:${h.acc==='#173'?'#5c9':h.color==='#3b3b46'?'#aab':h.color}">${h.name}</b><small>${h.desc}</small><small>${ok?'Lv.'+heroLevel(i):'未解锁'}</small></div>`}).join('');
+  const ds=DIFFS.map((d,i)=>`<button class="btn small ${save.diff===i?'on':''}" onclick="setDiff(${i})">${d.n}</button>`).join('');
+  html(`<h1>三国无双</h1><p>七战天下 · 广宗 · 虎牢关 · 官渡 · 赤壁 · 长坂坡 · 夷陵 · 五丈原</p>
+   <div class="row">${hs}</div><div class="row"><span style="line-height:36px">难度</span>${ds}</div>
+   <div class="row"><button class="btn" onclick="showMap()">进入战略地图</button></div>
+   <p class="help">移动 <b>WASD/方向键</b> · 普攻 <b>J 或 Z</b>(按住连击,左键也可) · 蓄力技 <b>K 或 X</b> · 闪避 <b>Shift</b> · 无双乱舞 <b>Space</b>(≥50%)<br>
+   技能 <b>L</b>(各武将不同) · 攻城器械出动 <b>F</b> · 军师计策(火/水/乱箭) <b>G</b> · 上/下马 <b>E</b>(骑马冲锋可践踏杂兵) · 战鼓 <b>Q</b>(鼓舞友军、震慑敌兵) · 暂停 <b>P</b> · 滚轮缩放<br>
+   盾兵正面格挡普攻——绕后、用蓄力技、无双或骑马冲撞破防。</p>`);
+}
+window.setDiff=i=>{save.diff=i;persist();showMain()};
+const CITIES=[
+ {id:'chang',name:'长安',x:395,y:250,f:'#a8352a'},{id:'luo',name:'洛阳',x:478,y:240,f:'#a8352a'},
+ {id:'xu',name:'许昌',x:575,y:318,f:'#3a5fa8'},{id:'ye',name:'邺城',x:596,y:222,f:'#3a5fa8'},
+ {id:'xiang',name:'襄阳',x:478,y:340,f:'#8a8a8a'},{id:'jian',name:'建业',x:712,y:398,f:'#c04a38'},
+ {id:'cheng',name:'成都',x:238,y:392,f:'#2f7a4a'},{id:'han',name:'汉中',x:292,y:322,f:'#2f7a4a'},
+ {id:'guang',name:'广宗',x:660,y:176,stage:0,req:[],perk:'募兵令 · 开局友军 +10'},
+ {id:'hulao',name:'虎牢关',x:540,y:274,stage:1,req:[0],perk:'战鼓令 · 战鼓冷却 -30%'},
+ {id:'guandu',name:'官渡',x:632,y:274,stage:3,req:[1],perk:'粮草 · 无双槽积累 +20%'},
+ {id:'chibi',name:'赤壁',x:540,y:412,stage:2,req:[1],perk:'水军 · 最大生命 +10%'},
+ {id:'changban',name:'长坂坡',x:428,y:372,stage:4,req:[3],perk:'义勇 · 战马生命 +60'},
+ {id:'yiling',name:'夷陵',x:352,y:420,stage:5,req:[2,4],perk:'火攻 · 攻击力 +8%'},
+ {id:'wuzhang',name:'五丈原',x:338,y:270,stage:6,req:[5],perk:'军师 · 开局无双槽 50%'}];
+const NB=CITIES.filter(c=>c.stage!=null).length;
+const ROADS=[['chang','luo'],['luo','hulao'],['hulao','xu'],['hulao','ye'],['ye','guang'],['xu','xiang'],['xiang','chibi'],['chibi','jian'],['chang','han'],['han','cheng'],['han','xiang'],['luo','xiang'],['hulao','guandu'],['guandu','xu'],['xiang','changban'],['changban','yiling'],['yiling','chibi'],['yiling','cheng'],['chang','wuzhang'],['wuzhang','han']];
+const isOwned=c=>c.stage!=null?save.cleared.includes(c.stage):save.siege.includes(c.id);
+const ownedIds=()=>CITIES.filter(isOwned).map(c=>c.id);
+function removeOwned(c){if(c.stage!=null)save.cleared=save.cleared.filter(x=>x!==c.stage);else save.siege=save.siege.filter(x=>x!==c.id)}
+function maybeThreat(){
+  if(save.threat)return;const o=ownedIds();
+  if(o.length&&Math.random()<0.6){save.threat=o[Math.floor(Math.random()*o.length)];save.threatIgnored=false}
+}
+function showMap(newId){
+  G.running=false;wipeBattle();
+  let lostMsg='';
+  if(save.threat&&save.threatIgnored){const lc=CITIES.find(x=>x.id===save.threat);removeOwned(lc);lostMsg='⚠ '+lc.name+' 在你出征期间被敌军攻陷!可重新攻取。';save.threat=null;save.threatIgnored=false;persist()}
+  const cl=save.cleared,byId={};CITIES.forEach(c=>byId[c.id]=c);
+  const ecol=['#d9b81a','#a8352a','#3a5fa8','#c08a2a','#3a5fa8','#2f7a4a','#2f7a4a'];
+  const adj=id=>ROADS.filter(r=>r.includes(id)).map(r=>r[0]===id?r[1]:r[0]);
+  const siegeAvail=c=>c.stage==null&&!isOwned(c)&&adj(c.id).some(a=>isOwned(byId[a]));
+  let g='';
+  g+=`<rect width="900" height="560" fill="#6f98ad"/>`;
+  g+=`<path d="M110,205 L195,148 L320,118 L440,108 L560,96 L660,116 L750,148 L798,222 L776,302 L796,384 L742,452 L650,486 L560,506 L450,474 L340,486 L240,454 L168,382 L126,300 Z" fill="#dcc995" stroke="#8a6a3a" stroke-width="3"/>`;
+  g+=`<path d="M190,195 C290,238 370,196 440,236 S560,214 604,190 S700,206 770,194" fill="none" stroke="#c9a22b" stroke-width="5" opacity=".85"/>`;
+  g+=`<path d="M160,402 C270,392 360,424 440,404 S560,424 640,396 S730,388 790,402" fill="none" stroke="#4a86b8" stroke-width="7" opacity=".9"/>`;
+  [[210,250],[250,230],[290,270],[200,330],[360,200],[420,170],[330,160],[690,260],[740,300],[250,440],[620,450],[380,440]].forEach(([x,y])=>{g+=`<path d="M${x},${y} l9,-16 l9,16 z" fill="#a89870" stroke="#7a6a48"/>`});
+  ROADS.forEach(([a,b])=>{const A=byId[a],B=byId[b];g+=`<line x1="${A.x}" y1="${A.y}" x2="${B.x}" y2="${B.y}" stroke="#8a6a3a" stroke-width="2.5" stroke-dasharray="7 5"/>`});
+  CITIES.forEach(c=>{if(isOwned(c))g+=`<circle cx="${c.x}" cy="${c.y}" r="46" fill="#4aa0e0" opacity=".22"/><circle cx="${c.x}" cy="${c.y}" r="46" fill="none" stroke="#2a78c0" stroke-width="2" stroke-dasharray="6 4" opacity=".7"/>`});
+  g+=`<text x="835" y="150" font-size="20" fill="#2a5a78" text-anchor="middle">渤 海</text><text x="850" y="340" font-size="20" fill="#2a5a78" text-anchor="middle">东 海</text><text x="215" y="210" font-size="15" fill="#8a6a1a">黄河</text><text x="650" y="456" font-size="15" fill="#2a5a88">长江</text>`;
+  CITIES.forEach(c=>{
+    const battle=c.stage!=null,own=isOwned(c),threatened=save.threat===c.id;
+    const avail=battle?(c.req||[]).every(r=>cl.includes(r)):siegeAvail(c);
+    const col=own?'#4aa0e0':(battle?ecol[c.stage]:c.f);
+    const act=threatened?`beginDefense('${c.id}')`:(avail&&!own?(battle?`beginStage(${c.stage})`:`beginSiege('${c.id}')`):(battle&&avail?`beginStage(${c.stage})`:''));
+    const big=battle||!!SG[c.id];
+    g+=`<g ${act?`onclick="${act}"`:''} style="cursor:${act?'pointer':'default'}" opacity="${!avail&&!own&&!threatened?0.55:1}">`;
+    if(threatened)g+=`<circle cx="${c.x}" cy="${c.y}" r="14" fill="none" stroke="#ff2a2a" stroke-width="4"><animate attributeName="r" values="10;38;10" dur="0.9s" repeatCount="indefinite"/><animate attributeName="opacity" values="1;0;1" dur="0.9s" repeatCount="indefinite"/></circle>`;
+    else if(avail&&!own)g+=`<circle cx="${c.x}" cy="${c.y}" r="14" fill="none" stroke="#e33" stroke-width="3"><animate attributeName="r" values="12;30;12" dur="1.5s" repeatCount="indefinite"/><animate attributeName="opacity" values="1;0;1" dur="1.5s" repeatCount="indefinite"/></circle>`;
+    if(newId&&c.id===newId)g+=`<circle cx="${c.x}" cy="${c.y}" r="14" fill="none" stroke="#4aa0e0" stroke-width="4"><animate attributeName="r" values="10;70;10" dur="1.6s" repeatCount="3"/><animate attributeName="opacity" values="1;0;1" dur="1.6s" repeatCount="3"/></circle>`;
+    g+=`<circle cx="${c.x}" cy="${c.y}" r="${battle?10:8}" fill="#e8d7a0" stroke="#3a2a1a" stroke-width="2.5"/>`;
+    g+=`<line x1="${c.x}" y1="${c.y}" x2="${c.x}" y2="${c.y-28}" stroke="#3a2a1a" stroke-width="2.5"/><path d="M${c.x},${c.y-28} h${battle?24:19} l-5,6 l5,6 h-${battle?24:19} z" fill="${col}" stroke="#222" stroke-width="1.5"/>`;
+    g+=`<text x="${c.x}" y="${c.y+(battle?26:23)}" font-size="${battle?19:15}" font-weight="${battle?'bold':'normal'}" fill="${battle?'#3a1810':'#4a3a2a'}" text-anchor="middle">${c.name}</text>`;
+    const st=threatened?'⚔ 告急!点击驰援':own?'已占领':avail?(battle?'▶ 出征':'▶ 攻城'):(battle?'未解锁':'');
+    if(st)g+=`<text x="${c.x}" y="${c.y+(battle?41:37)}" font-size="12" fill="${threatened?'#c01010':own?'#14508a':avail?'#a01818':'#555'}" text-anchor="middle">${st}</text>`;
+    g+='</g>';
+  });
+  const ownN=CITIES.filter(isOwned).length;
+  g+=`<text x="26" y="40" font-size="26" font-weight="bold" fill="#3a1810">天下大势</text><text x="26" y="62" font-size="14" fill="#4a3a2a">我军领地 ${ownN} / ${CITIES.length}</text>`;
+  g+=`<rect x="26" y="480" width="14" height="10" fill="#4aa0e0"/><text x="46" y="490" font-size="12" fill="#222">我军</text><rect x="86" y="480" width="14" height="10" fill="#a8352a"/><text x="106" y="490" font-size="12" fill="#222">敌军</text><rect x="146" y="480" width="14" height="10" fill="#8a8a8a"/><text x="166" y="490" font-size="12" fill="#222">诸侯</text>`;
+  const perks=CITIES.filter(c=>c.stage!=null&&isOwned(c)).map(c=>`<span>${c.name}:${c.perk}</span>`).join('')+(save.siege.length?`<span>攻克诸城:生命/攻击 +${save.siege.length*3}%</span>`:'')||'<span>尚无领地 — 点击闪动的城池出征</span>';
+  const all=ownN>=CITIES.length,tc=save.threat?CITIES.find(c=>c.id===save.threat):null;
+  html(`<h2>${all?'天下一统':'战略地图'}</h2>
+    ${lostMsg?`<p style="color:#f66;font-size:18px">${lostMsg}</p>`:''}
+    ${tc?`<p style="color:#ff8a6a;font-size:18px">⚠ ${tc.name} 遭到敌军进攻!点击红色闪烁的城池驰援——若转而出征,该城将在战后失守。</p>`:''}
+    ${all?'<p style="color:#e8c45a">天下名城尽归我手。可在任意城池重新出征,调高难度再次挑战。</p>':(!tc&&!lostMsg?'<p>点击闪动的城池出征。<b>战役城池</b>有剧情关卡;相邻的<b>诸侯城池</b>可攻城。占城会引来反攻,需要回防。</p>':'')}
+    <svg class="map" viewBox="0 0 900 560">${g}</svg>
+    <div class="perks">${perks}</div>
+    <div class="row"><button class="btn small" onclick="showGear(G.hero)">整备 装备/武将</button><button class="btn small" onclick="showMain()">更换武将 / 难度</button><span style="line-height:36px;color:#aaa">当前:${HEROES[G.hero].name} Lv.${heroLevel(G.hero)} · ${D().n}</span></div>`);
+}
+window.selHero=i=>{G.hero=i;showMain()};
+const gCard=(it,onc,tag)=>`<div class="card" ${onc?`onclick="${onc}"`:''} style="border-color:${RAR[it.r].c};width:150px"><small>${tag}</small><b style="color:${RAR[it.r].c};font-size:18px">${it.name}</b><small>${gDesc(it)}</small></div>`;
+window.showGear=hi=>{
+  G.gh=hi;const e=save.eq[hi]||{};
+  const tabs=HEROES.map((h,i)=>isUnlocked(i)?`<button class="btn small ${i===hi?'on':''}" onclick="showGear(${i})">${h.name}</button>`:'').join('');
+  const slots=['w','a','c'].map(sl=>e[sl]?gCard(e[sl],'',SLOTS[sl].n):`<div class="card" style="opacity:.5"><small>${SLOTS[sl].n}</small><b style="font-size:18px">空</b></div>`).join('');
+  const bag=save.bag.map((it,i)=>({it,i})).sort((a,b)=>b.it.r-a.it.r||gRate(b.it)-gRate(a.it)).map(({it,i})=>gCard(it,`eqBag(${i})`,SLOTS[it.slot].n+' · 点击装备')).join('')||'<p>行囊空空。击败敌将与精锐可获得装备。</p>';
+  const rec=save.rec.map(n=>`<button class="btn small ${save.party.includes(n)?'on':''}" onclick="togParty('${n}')">${n}</button>`).join('')||'<p>尚无归顺武将。击败敌方将领有机会劝降。</p>';
+  html(`<h2>整 备</h2><div class="row">${tabs}</div><div class="row">${slots}</div>
+    <p>行囊(${save.bag.length}/60)</p><div class="row" style="max-width:900px">${bag}</div>
+    <p>麾下武将(最多 4 名随军出战,当前 ${save.party.length})</p><div class="row">${rec}</div>
+    <button class="btn" onclick="showMap()">返回地图</button>`);
+};
+window.eqBag=i=>{const it=save.bag[i];if(!it)return;const hi=G.gh,e=save.eq[hi]=save.eq[hi]||{};save.bag.splice(i,1);if(e[it.slot])save.bag.push(e[it.slot]);e[it.slot]=it;persist();showGear(hi)};
+window.togParty=n=>{const i=save.party.indexOf(n);if(i>=0)save.party.splice(i,1);else if(save.party.length<4)save.party.push(n);persist();showGear(G.gh)};
+function story(st,btn,cb){html(`<div class="story"><h2>${st.day} · ${st.title}</h2><p style="color:#a98">${st.sub||''}</p><br>${st.intro.map(t=>`<p>${t}</p>`).join('')}</div><button class="btn" onclick="__cb()">${btn}</button>`,cb)}
+window.beginStage=i=>{G.mode='battle';G.stage=i;G.cityId=CITIES.find(c=>c.stage===i).id;G.cur=null;if(save.threat)save.threatIgnored=true;persist();story(STAGES[i],'出 阵',()=>{hide();startBattle(STAGES[i])})};
+window.beginSiege=id=>{const c=CITIES.find(x=>x.id===id),st=mkSiegeStage(c);G.mode='siege';G.stage=3;G.cityId=id;G.cur=st;if(save.threat)save.threatIgnored=true;persist();story(st,'攻 城',()=>{hide();startBattle(st)})};
+window.beginDefense=id=>{const c=CITIES.find(x=>x.id===id),base=c.stage!=null?STAGES[c.stage]:mkSiegeStage(c),st=mkDefStage(base,c.name);G.mode='defend';G.stage=c.stage!=null?c.stage:3;G.cityId=id;G.cur=st;story(st,'守 城',()=>{hide();startBattle(st)})};
+function retryScene(){hide();startBattle(G.mode==='battle'?STAGES[G.stage]:G.cur)}
+window.abandonCity=()=>{const c=CITIES.find(x=>x.id===G.cityId);removeOwned(c);save.threat=null;save.threatIgnored=false;persist();showMap()};
+function showResult(win){
+  const hpf=Math.max(0,P.hp)/P.maxhp,score=ko+Math.max(0,800-time)/6+hpf*60;
+  const rank=score>=380?'S':score>=290?'A':score>=200?'B':'C';
+  const c=CITIES.find(x=>x.id===G.cityId),st=G.mode==='battle'?STAGES[G.stage]:G.cur;
+  let extra='',newId=null,head='大捷';
+  if(G.mode==='battle'){
+    if(!save.cleared.includes(G.stage)){save.cleared.push(G.stage);newId=c.id;extra=`占领 ${c.name}!获得:${c.perk}`}
+    if(G.stage===1&&!save.lub){save.lub=true;extra+=`<br><span style="color:#fc6">吕布已可使用!</span>`}
+  }else if(G.mode==='siege'){
+    if(!save.siege.includes(c.id)){save.siege.push(c.id);newId=c.id;extra=`攻克 ${c.name}!全军士气大振,生命与攻击各 +3%`}
+  }else{
+    head='守城成功';extra=`${c.name} 守住了!`;
+    if(save.threat===c.id){save.threat=null;save.threatIgnored=false}
+  }
+  if(G.mode!=='defend')maybeThreat();
+  persist();
+  const warn=save.threat&&!save.threatIgnored&&G.mode!=='defend'?`<p style="color:#ff8a6a">⚠ 探马急报:${CITIES.find(x=>x.id===save.threat).name} 遭到敌军进攻!</p>`:'';
+  html(`<div class="story"><h2>${st.title} · ${head}</h2><br>${st.outro.map(t=>`<p>${t}</p>`).join('')}</div>
+    <p>击破数 <b>${ko}</b> · 用时 ${Math.floor(time/60)}分${Math.floor(time%60)}秒 · 评价 <b style="color:#e8c45a;font-size:28px">${rank}</b> · ${HEROES[G.hero].name} Lv.${heroLevel(G.hero)} · ${D().n}</p>
+    ${G.loot&&G.loot.length?`<p>战利品:${G.loot.map(i=>i.rec?`<b style="color:#7f7">【${i.rec} 归顺】</b>`:`<b style="color:${RAR[i.r].c}">${i.name}</b>`).join(' ')}</p>`:''}
+    ${extra?`<p style="color:#7cf">${extra}</p>`:''}${warn}
+    <button class="btn" onclick="__cb()">查看战略地图</button>`,()=>showMap(newId));
+}
+function endBattle(){
+  if(!G.over)return;
+  const win=G.over==='win';G.over=null;G.running=false;
+  wipeBattle();
+  if(win){showResult(true);return}
+  persist();
+  if(G.mode==='defend'){
+    const c=CITIES.find(x=>x.id===G.cityId);
+    html(`<h2 style="color:#c33">${c.name} 危急</h2><p>城防崩溃或主将阵亡。可再战一次守住此城,或放弃此城(将被敌军占领)。</p><div class="row"><button class="btn" onclick="__cb()">再战守城</button><button class="btn" onclick="abandonCity()">放弃此城</button></div>`,retryScene);
+  }else{
+    html(`<h2 style="color:#c33">败 北</h2><p>击破数 ${ko} · 武将经验已保留,重整旗鼓再战!<br>小提示:盾兵要绕后;骑马践踏杂兵;战鼓能让友军狂化;火攻时别站在火里;攻城战要先破城门。</p><div class="row"><button class="btn" onclick="__cb()">再战一次</button><button class="btn" onclick="showMap()">返回地图</button></div>`,retryScene);
+  }
+}
+
+// ---------- battle setup ----------
+function pickType(){
+  if((S.siege||S.defend)&&Math.random()<0.2)return Math.random()<0.55?'xbow':'halberd';const r=Math.random(),m=S.mix,sh=m.shield||0;return r<m.cav?'cav':r<m.cav+m.archer?'archer':r<m.cav+m.archer+sh?'shield':'foot'}
+function startBattle(si){
+  S=typeof si==='object'?si:STAGES[si];S.ter=genTerrain();const h=HEROES[G.hero],lv=heroLevel(G.hero);
+  P={x:260,y:S.world[1]/2,r:16,face:0,h,lv,maxhp:h.hp*(1+0.1*(lv-1)),dm:h.dmg*(1+0.07*(lv-1)),
+     musou:25,maxMusou:100,atkT:0,comboStep:0,comboWin:0,swing:0,swingKind:0,dodgeT:0,dodgeCd:0,inv:0,ult:0,vx:0,vy:0,dead:false};
+  if(save.cleared.includes(2))P.maxhp*=1.1;
+  P.gm=gearMul(G.hero);P.maxhp*=1+P.gm.hp;P.dm*=1+P.gm.dm;P.spdm=1+P.gm.spd;P.cdm=1-P.gm.cdr;P.mum=1+P.gm.mu;G.loot=[];
+  P.hp=P.maxhp;P.horseMax=140+(save.cleared.includes(4)?60:0);P.horseHp=P.horseMax;P.mounted=false;P.drumCd=0;P.weapon=P.h.bow?'bow':'native';P.skillCd=0;P.rage=0;P.spin=0;P.spinT=0;P.dash=null;{const nS=save.siege.length;P.maxhp*=1+0.03*nS;P.dm*=1+0.03*nS;P.hp=P.maxhp}if(S.defend){P.x=S.city.cx+S.city.half+170;P.y=S.city.cy}if(save.cleared.includes(5))P.dm*=1.08;if(save.cleared.includes(6))P.musou=50;
+  enemies=[];allies=[];drops=[];fx=[];texts=[];projectiles=[];parrows=[];marks=[];blazes=[];fires=[];fireOn=false;fireT=0;fallen=0;ko=0;combo=0;comboT=0;time=0;bossE=null;shake=0;hitstop=0;toast=null;bannerT=0;
+  cam={x:0,y:0};
+  camps=S.camps.map((c,i)=>({...c,idx:i,alive:true,spawnT:rand(0,2),capSpawned:false,cap:null}));
+  for(let k=0,nE=(S.siege||S.defend)?0:Math.min(120,Math.round(S.world[0]*S.world[1]/80000));k<nE;k++)spawnEnemy(pickType(),rand(700,S.world[0]-300),rand(100,S.world[1]-100));
+  S.allies.filter(n=>n!==h.name).slice(0,3).forEach((n,i)=>spawnAlly(260+i*40,S.world[1]/2+(i-1)*70,n));
+  G._sn=save.party.find(n=>STRATS.includes(n))||S.allies.find(n=>STRATS.includes(n))||(h.name==='曹操'?'郭嘉':h.name==='吕布'?'陈宫':'诸葛亮');
+  save.party.filter(n=>n!==h.name&&!S.allies.includes(n)).slice(0,4).forEach((n,i)=>{const a=spawnAlly(220+i*36,S.world[1]/2+(i-1.5)*74,n);a.hp=a.maxhp=520;a.dmg=22;a.rec=true});
+  {const sn=G._sn;let a=allies.find(x=>x.name===sn);if(!a)a=spawnAlly(200,S.world[1]/2+90,sn);a.strat=true;a.hp=a.maxhp=280;a.spd=130;a.dmg=3;a.rec=false;P.stCd=8}
+  for(let k=0,nA=18+(save.cleared.includes(0)?10:0);k<nA;k++)spawnAlly(rand(150,320),rand(S.world[1]/2-150,S.world[1]/2+150));
+  initCityScene();
+  buildWorld();
+  banner(S.day+' · '+S.title);
+  G.running=true;G.paused=false;G.over=null;last=performance.now();
+}
+function spawnBoss(x,y){
+  const b=S.boss;bossE=spawnEnemy('boss',x,y,{name:b.name,col:b.col,R:b.R,dmg:b.dmg*1.15,charger:b.charger,summon:b.summon,skills:BOSS_SKILLS[b.name]||['slam','whirl','wave','summon']});
+  bossE.hp=bossE.maxhp=Math.round(b.hp*1.35*D().hp);say(...S.say.boss);banner('大将 '+b.name+' 现身!');
+}
+function initCityScene(){
+  cityObj=null;G.wave=0;marks=[];S._wr=null;if(!S.siege&&!S.defend)return;
+  const c=S.city,f=c.face,h=c.half;
+  S._wr=wallRects();S.deploy=false;S._sup=12;scatterSupplies(8);
+  cityObj={x:c.cx+f*h,y:c.cy,r:52,isCity:true,ours:!!S.defend,name:S.defend?'城门':'敌军城门'};
+  cityObj.maxhp=cityObj.hp=Math.round(S.defend?4200:3600*D().hp);
+  S._wt=6;S._sp=0;
+  const corner=[[-1,-1],[1,-1],[-1,1],[1,1]];
+  if(S.siege){
+    for(let k=0;k<55;k++)spawnEnemy(pickType(),c.cx+rand(-h+40,h-40),c.cy+rand(-h+40,h-40));
+    (S.offs||[]).forEach((o,i)=>spawnEnemy('officer',c.cx+rand(-70,70),c.cy+(i%2?1:-1)*110,{name:o.name,col:o.col}));
+    corner.forEach(([a,b])=>spawnEnemy('tower',c.cx+a*h,c.cy+b*h));
+    [[f*h,-(c.gap+70)],[f*h,c.gap+70],[0,-h],[0,h]].forEach(([dx,dz])=>spawnEnemy('ballista',c.cx+dx,c.cy+dz));
+    [[-f*40,-110],[-f*40,110]].forEach(([dx,dz])=>spawnEnemy('catapult',c.cx+dx,c.cy+dz));
+    for(let k=0;k<14;k++){const x=c.cx-h+50+(k%7)*((2*h-100)/6),e=spawnEnemy('archer',x,c.cy+(k<7?-h:h));e.fixed=true;e.h=58}
+    [-90,90].forEach(dz=>spawnEngine('ram',380,c.cy+dz));[-200,200].forEach(dz=>spawnEngine('cat',300,c.cy+dz));
+    say('军师','城墙无法翻越。按 F 令冲车与投石机出动,先毁城门,再入城!');
+  }else{
+    allies.forEach(a=>{a.x=c.cx+h+60+rand(0,170);a.y=c.cy+rand(-h,h)});
+    for(let k=0;k<12;k++)spawnAlly(c.cx+h+60+rand(0,170),c.cy+rand(-h,h));
+    corner.forEach(([a,b])=>spawnEngine('tower',c.cx+a*h,c.cy+b*h));
+    [[f*h,-(c.gap+70)],[f*h,c.gap+70]].forEach(([dx,dz])=>spawnEngine('ballista',c.cx+dx,c.cy+dz));
+    [[-f*60,-110],[-f*60,110]].forEach(([dx,dz])=>spawnEngine('cat',c.cx+dx,c.cy+dz));
+  }
+}
+function wallRects(){
+  const c=S.city,f=c.face,h=c.half,t=c.th/2,g=c.gap,gx=c.cx+f*h,bx=c.cx-f*h,R=[];
+  R.push({x0:c.cx-h-t,z0:c.cy-h-t,x1:c.cx+h+t,z1:c.cy-h+t});
+  R.push({x0:c.cx-h-t,z0:c.cy+h-t,x1:c.cx+h+t,z1:c.cy+h+t});
+  R.push({x0:bx-t,z0:c.cy-h-t,x1:bx+t,z1:c.cy+h+t});
+  R.push({x0:gx-t,z0:c.cy-h-t,x1:gx+t,z1:c.cy-g});
+  R.push({x0:gx-t,z0:c.cy+g,x1:gx+t,z1:c.cy+h+t});
+  R.push({x0:gx-t,z0:c.cy-g,x1:gx+t,z1:c.cy+g,door:true});
+  return R;
+}
+function wallPush(o,team){
+  const rs=S._wr;if(!rs||!cityObj)return;const r=(o.r||14)*0.8;
+  const open=S.siege?cityObj.hp<=0:(team==='ally'||cityObj.hp<=0);
+  for(let i=0;i<rs.length;i++){const w=rs[i];if(w.door&&open)continue;
+    if(o.x>w.x0-r&&o.x<w.x1+r&&o.y>w.z0-r&&o.y<w.z1+r){
+      const l=o.x-(w.x0-r),rr=(w.x1+r)-o.x,t=o.y-(w.z0-r),b=(w.z1+r)-o.y,m=Math.min(l,rr,t,b);
+      if(m===l)o.x=w.x0-r;else if(m===rr)o.x=w.x1+r;else if(m===t)o.y=w.z0-r;else o.y=w.z1+r;
+    }}
+}
+function toggleDeploy(){if(!S.siege)return;S.deploy=!S.deploy;banner(S.deploy?'攻城器械出动!':'器械待命');sfx(300,.2,'triangle',.06,150)}
+function explodeMark(m){
+  const near=Math.hypot(m.x-P.x,m.y-P.y);
+  for(let i=0;i<18;i++){const a=i/18*6.28;fx.push({x:m.x,y:m.y,vx:Math.cos(a)*rand(80,220),vy:Math.sin(a)*rand(80,220),t:0.5,c:m.team==='ally'?'#8cf':(m.rock?'#fa6':'#c9f'),r:4})}
+  sfx(m.rock?70:120,.3,'sawtooth',.07,-30);if(near<500)shake=Math.max(shake,0.25);
+  if(m.blaze){addBlaze(m.x,m.y,m.r,m.team==='ally'?7:5,m.team==='ally'?'ally':'enemy',m.team==='ally'?34:(m.bdps||15));igniteForests(m.x,m.y,m.r,m.team==='ally'?'ally':'enemy')}
+  if(m.team==='ally'){
+    for(const e of enemies){if(e.hp<=0)continue;if(Math.hypot(e.x-m.x,e.y-m.y)<m.r+e.r){const d=m.dmg*(e.eng&&e.type!=='ram'?1.6:1);e.hp-=d;e.stun=Math.max(e.stun,0.4);popText(e.x,e.y-26,String(Math.round(d)),'#9cf');if(e.hp<=0)kill(e,true)}}
+    if(S.siege&&cityObj&&cityObj.hp>0&&Math.hypot(cityObj.x-m.x,cityObj.y-m.y)<m.r+cityObj.r)damageGate(m.gate||m.dmg);
+    return;
+  }
+  if(m.leap&&m.own){m.own.x=m.x;m.own.y=m.y;shake=0.5}
+  if(!P.dead&&near<m.r+P.r)damagePlayer(m.dmg);
+  for(const a of allies)if(Math.hypot(a.x-m.x,a.y-m.y)<m.r+a.r)a.hp-=(m.adm||m.dmg*0.8)*(a.eng==='ram'?0.5:1);
+  if(S.defend&&cityObj&&cityObj.hp>0&&m.rock&&Math.hypot(cityObj.x-m.x,cityObj.y-m.y)<m.r+cityObj.r)cityObj.hp-=m.dmg*0.8;
+}
+function emplaceAI(e,dt){
+  e.cd-=dt;if(e.an>0)e.an-=dt;
+  const range=e.type==='tower'?580:e.type==='ballista'?800:1050;
+  let tgt=null,td=1e9;
+  if(!P.dead){const d=dist(e,P);if(d<range){tgt=P;td=d}}
+  for(const a of allies){const d=dist(e,a);if(d<range&&d<td-80){tgt=a;td=d}}
+  if(!tgt){e.aimT=0;return}
+  const ang=Math.atan2(tgt.y-e.y,tgt.x-e.x);e.face=ang;
+  if(e.type==='tower'){if(e.cd<=0){e.cd=1.2/D().ag;projectiles.push({x:e.x,y:e.y,vx:Math.cos(ang)*560,vy:Math.sin(ang)*560,t:1.4,dmg:e.dmg,hr:3,kind:'arrow'})}}
+  else if(e.type==='ballista'){
+    if(e.aimT>0){e.aimT-=dt;e.aimA=ang;if(e.aimT<=0){projectiles.push({x:e.x,y:e.y,vx:Math.cos(ang)*980,vy:Math.sin(ang)*980,t:0.95,dmg:e.dmg*1.1,hr:14,kind:'bolt',pierce:true});e.cd=4.6;e.an=0.4;e.aimT=0;sfx(160,.2,'sawtooth',.06,-80)}}
+    else if(e.cd<=0&&td>120){e.aimT=1.0;e.aimA=ang}
+  }else if(e.type==='catapult'){
+    if(e.cd<=0){e.cd=5.6/D().ag;e.an=0.5;marks.push({x:tgt.x+rand(-45,45),y:tgt.y+rand(-45,45),r:100,t:1.9,max:1.9,dmg:e.dmg,rock:true,col:0xff9030,adm:40});sfx(110,.3,'square',.06,-30)}
+  }
+}
+function ramAI(e,dt){
+  e.cd-=dt;if(e.an>0)e.an-=dt;
+  if(!cityObj||cityObj.hp<=0)return;
+  const dx=cityObj.x-e.x,dy=cityObj.y-e.y,dd=Math.hypot(dx,dy)||1;e.face=Math.atan2(dy,dx);
+  if(dd>cityObj.r+e.r+10){e.x+=dx/dd*e.spd*dt;e.y+=dy/dd*e.spd*dt}
+  else if(e.cd<=0){e.cd=1.7;e.an=0.4;cityObj.hp-=e.dmg;shake=Math.max(shake,0.15);sfx(90,.2,'square',.07,-30)}
+}
+function engineAllyAI(a,dt){
+  a.cd-=dt;if(a.an>0)a.an-=dt;const kind=a.eng;
+  if(kind==='ram'){
+    if(!S.siege||!cityObj||cityObj.hp<=0||!S.deploy)return;
+    const dx=cityObj.x-a.x,dy=cityObj.y-a.y,dd=Math.hypot(dx,dy)||1;a.face=Math.atan2(dy,dx);
+    if(dd>cityObj.r+a.r+12){a.x+=dx/dd*a.spd*dt;a.y+=dy/dd*a.spd*dt}
+    else if(a.cd<=0){a.cd=1.6;a.an=0.4;damageGate(75);shake=Math.max(shake,0.2);sfx(80,.25,'square',.09,-30)}
+    return;
+  }
+  const rng=kind==='tower'?560:kind==='ballista'?780:1100;
+  let tgt=null,bs=1e9;
+  for(const e of enemies){if(e.hp<=0)continue;const d=dist(a,e);if(d>rng)continue;const sc=kind==='cat'?d*(e.eng&&e.type!=='ram'?0.5:1):d;if(sc<bs){bs=sc;tgt=e}}
+  if(kind==='cat'){
+    if(S.siege&&S.deploy&&cityObj&&cityObj.hp>0){const dx=cityObj.x-a.x,dy=cityObj.y-a.y,dd=Math.hypot(dx,dy)||1;if(dd>760){a.x+=dx/dd*a.spd*dt;a.y+=dy/dd*a.spd*dt;a.face=Math.atan2(dy,dx)}}
+    if(a.cd<=0&&(S.deploy||S.defend)){
+      let tx=null,ty=0,gate=false;
+      if(tgt&&(tgt.eng||!S.siege||(cityObj&&cityObj.hp<=0))){tx=tgt.x;ty=tgt.y}
+      else if(S.siege&&cityObj&&cityObj.hp>0&&dist(a,cityObj)<1000){tx=cityObj.x;ty=cityObj.y;gate=true}
+      else if(tgt){tx=tgt.x;ty=tgt.y}
+      if(tx!=null){a.cd=4.6;a.an=0.5;a.face=Math.atan2(ty-a.y,tx-a.x);marks.push({x:tx+rand(-30,30),y:ty+rand(-30,30),r:105,t:1.8,max:1.8,dmg:75,team:'ally',rock:true,col:0x66aaff,gate:gate?170:undefined});sfx(110,.3,'square',.06,-30)}
+    }
+    return;
+  }
+  if(!tgt)return;
+  a.face=Math.atan2(tgt.y-a.y,tgt.x-a.x);
+  if(kind==='tower'&&a.cd<=0){a.cd=0.9;parrows.push({x:a.x,y:a.y,vx:Math.cos(a.face)*620,vy:Math.sin(a.face)*620,t:0.9,dmg:12,pierce:1,hit:new Set(),kind:'arrow'})}
+  else if(kind==='ballista'&&a.cd<=0){a.cd=3.8;a.an=0.4;parrows.push({x:a.x,y:a.y,vx:Math.cos(a.face)*1000,vy:Math.sin(a.face)*1000,t:0.85,dmg:46,pierce:6,hit:new Set(),kind:'bolt',hr:14});sfx(160,.2,'sawtooth',.05,-80)}
+}
+function spawnEngine(kind,x,y){
+  const tw=kind==='tower',bl=kind==='ballista';
+  const a={x,y,r:kind==='ram'?24:tw?20:bl?16:22,spd:kind==='ram'?50:kind==='cat'?40:0,dmg:0,cd:rand(0,2),name:null,eng:kind,face:0,col:S.acol,buff:0,fixed:tw||bl||(kind==='cat'&&!!S.defend),h:tw?96:bl?58:0,an:0};
+  a.maxhp=a.hp=kind==='ram'?900:tw?420:bl?320:520;
+  allies.push(a);return a;
+}
+function damageGate(d){
+  if(!cityObj||cityObj.hp<=0)return;
+  cityObj.hp-=d;popText(cityObj.x+rand(-14,14),cityObj.y-40,String(Math.round(d)),'#fc6');shake=Math.max(shake,0.06);
+  for(let i=0;i<3;i++)fx.push({x:cityObj.x+rand(-20,20),y:cityObj.y+rand(-30,30),vx:rand(-80,80),vy:rand(-80,80),t:0.4,c:'#a98',r:3});
+  if(Math.random()<0.25)sfx(140,.08,'square',.05,-40);
+}
+function breakGate(){
+  banner('城门被攻破!杀入城中!');shake=0.7;sfx(70,.7,'sawtooth',.12,-40);hitstop=0.1;
+  for(let i=0;i<30;i++)fx.push({x:cityObj.x+rand(-30,30),y:cityObj.y+rand(-50,50),vx:rand(-200,200),vy:rand(-200,200),t:0.7,c:'#b9a07a',r:4});
+  spawnBoss(S.city.cx,S.city.cy);
+}
+function defendWaves(dt){
+  S._wt-=dt;
+  const WW=S.world[0],HH=S.world[1];
+  if(G.wave<5&&(S._wt<=0||(G.wave>0&&enemies.length<5&&S._wt<20))){
+    G.wave++;const w=G.wave,n=Math.round((16+w*9)*D().n2),offs=S.offs||[];
+    for(let i=0;i<n;i++){const r=Math.random();let x,y;
+      if(r<0.6){x=WW-rand(60,220);y=rand(150,HH-150)}else{x=rand(1300,WW-400);y=r<0.8?rand(40,140):HH-rand(40,140)}
+      spawnEnemy(pickType(),x,y)}
+    if(w>=2)for(let i=0;i<w-1;i++)spawnEnemy('ram',WW-rand(80,260),HH/2+rand(-250,250));
+    if((w===2||w===4)&&offs.length){const o=offs[(w/2-1)%offs.length];spawnEnemy('officer',WW-200,HH/2+rand(-100,100),{name:o.name,col:o.col});banner('第 '+w+' 波 · '+o.name+' 来袭')}
+    else banner('第 '+w+' 波来袭');
+    if(w===5){spawnBoss(WW-220,HH/2);offs.slice(0,2).forEach(o=>spawnEnemy('officer',WW-300,HH/2+rand(-160,160),{name:o.name,col:o.col}))}
+    S._wt=w<5?32:99999;
+  }
+}
+function chooseSkill(e,d){
+  const sk=e.skills||['slam'],o=[];
+  for(const k of sk){
+    if(k==='slam'&&d<320)o.push(k);
+    else if(k==='charge'&&d>170&&d<460)o.push(k);
+    else if(k==='whirl'&&d<300)o.push(k);
+    else if(k==='leap'&&d>220&&d<640)o.push(k);
+    else if(k==='volley'&&d<760)o.push(k);
+    else if(k==='wave'&&d>160&&d<700)o.push(k);
+    else if(k==='summon'&&!(e.sumCd>0))o.push(k);
+    else if(k==='fire'&&d<760)o.push(k);
+  }
+  return o.length?o[Math.floor(Math.random()*o.length)]:null;
+}
+function spawnEnemy(type,x,y,extra){
+  const e={type,x,y,r:13,hp:34,maxhp:34,spd:rand(64,92),dmg:9,atkCd:rand(0,1),kx:0,ky:0,stun:0,face:0,col:S.ecol,state:'walk',pt:rand(2,4),...extra};
+  if(type==='archer'){e.hp=e.maxhp=24;e.spd=58;e.dmg=8}
+  if(type==='cav'){e.r=15;e.hp=e.maxhp=52;e.spd=155;e.dmg=13}
+  if(type==='shield'){e.r=14;e.hp=e.maxhp=75;e.spd=62;e.dmg=10}
+  if(type==='xbow'){e.hp=e.maxhp=30;e.spd=52;e.dmg=14}
+  if(type==='halberd'){e.r=15;e.hp=e.maxhp=95;e.spd=66;e.dmg=15}
+  if(type==='tower'){e.eng=true;e.fixed=true;e.r=20;e.hp=e.maxhp=260;e.dmg=9;e.h=96;e.cd=rand(0,1.5)}
+  if(type==='ballista'){e.eng=true;e.fixed=true;e.r=16;e.hp=e.maxhp=320;e.dmg=30;e.h=58;e.cd=rand(1,4)}
+  if(type==='catapult'){e.eng=true;e.fixed=true;e.r=24;e.hp=e.maxhp=420;e.dmg=38;e.h=0;e.cd=rand(2,5)}
+  if(type==='ram'){e.eng=true;e.r=24;e.hp=e.maxhp=500;e.spd=44;e.dmg=28;e.cd=0}
+  if(type==='officer'){e.big=true;e.r=20;e.hp=e.maxhp=300;e.spd=100;e.dmg=20;e.R=110;e.skills=['slam',['leap','whirl','wave','volley'][Math.floor(Math.random()*4)]]}
+  if(type==='boss'){e.big=true;e.r=26;e.spd=105}
+  const d=D();e.maxhp=Math.round(e.maxhp*d.hp);e.hp=e.maxhp;e.dmg*=d.dm;e.spd*=D().sv;
+  enemies.push(e);return e;
+}
+function spawnAlly(x,y,name){
+  const a={x,y,r:name?17:12,hp:name?320:42,maxhp:name?320:42,spd:name?105:78,dmg:name?14:6,cd:rand(0,1),name,face:0,col:S.acol};
+  allies.push(a);return a;
+}
+let toastQ=null,waves=[],parrows=[],marks=[],cityObj=null;
+function say(who,text){toast={who,text,t:4.5}}
+function banner(s){bannerS=s;bannerT=3}
+
+// ---------- terrain ----------
+const STRATS=['诸葛亮','周瑜','司马懿','陆逊','庞统','郭嘉','陈宫'];
+const SLK={helm:'scholar',hc:0x2a4a6a,weapon:'sword',cape:0x3a5a8a,wl:12};
+let blazes=[],blazeMs=[];
+const riverX=(R,y)=>R.x0+R.amp*Math.sin(y/R.per*6.283+R.ph);
+const riverW=R=>R.w*(1+R.fl*2.6);
+const onBridge=(R,y)=>R.fl<0.5&&R.br.some(b=>Math.abs(y-b)<R.bh);
+function inWater(x,y){const R=S.ter&&S.ter.rv;return !!R&&Math.abs(x-riverX(R,y))<riverW(R)/2&&!onBridge(R,y)}
+function terSlow(o){
+  const T_=S.ter;if(!T_)return 1;let m=1;
+  if(inWater(o.x,o.y))m=T_.rv.fl>0.5?0.32:0.45;
+  for(const f of T_.fo)if(f.st===0&&(o.x-f.x)*(o.x-f.x)+(o.y-f.y)*(o.y-f.y)<f.r*f.r){m=Math.min(m,0.72);break}
+  return m;
+}
+function terPush(o){
+  const T_=S.ter;if(!T_)return;const r=(o.r||14)*0.7;
+  for(const m of T_.mt){const dx=o.x-m.x,dy=o.y-m.y,d=Math.hypot(dx,dy),R=m.r+r;if(d<R){const k=d||1;o.x=m.x+dx/k*R;o.y=m.y+dy/k*R}}
+}
+function terBlocked(x,y){
+  const T_=S.ter;if(!T_)return false;
+  for(const m of T_.mt)if(Math.hypot(x-m.x,y-m.y)<m.r*1.3+20)return true;
+  for(const f of T_.fo)if(Math.hypot(x-f.x,y-f.y)<f.r+10)return true;
+  const R=T_.rv;if(R&&Math.abs(x-riverX(R,y))<R.w*0.5+50)return true;
+  return false;
+}
+function genTerrain(){
+  const WW=S.world[0],WH=S.world[1],id=((S.siege||S.defend)?(G.cityId||'x'):'s'+G.stage);
+  let h=7;for(const ch of id)h=(h*31+ch.charCodeAt(0))>>>0;
+  const rnd=rng(h%99991+11);
+  const kind=(S.siege||S.defend)?['river','mount','plain'][h%3]:['plain','mount','forest','river','rivermount','forest','rivermount'][G.stage]||'plain';
+  const T_={mt:[],fo:[],rv:null};
+  const av=[[260,WH/2,340],[S.boss.x,S.boss.y,400],...S.camps.map(c=>[c.x,c.y,240])];
+  if(S.city)av.push([S.city.cx,S.city.cy,S.city.half+220]);
+  const xmax=S.water?WW*0.42-260:WW-260;
+  const free=(x,y,r)=>x>r&&x<xmax&&y>r&&y<WH-r&&!av.some(([ax,ay,ar])=>Math.hypot(x-ax,y-ay)<ar+r*0.6);
+  const hasR=kind.includes('river')&&!S.water;
+  if(hasR){
+    let lo=WW*0.2,hi=WW*0.8;
+    if(S.siege){lo=800;hi=S.city.cx-S.city.half-420}else if(S.defend){lo=S.city.cx+S.city.half+420;hi=WW-700}
+    const w=S.siege||S.defend?170:190;
+    let bestD=-1,bx=0;
+    for(let t=0;t<60;t++){const x0=lo+rnd()*(hi-lo),d=S.camps.reduce((m,c)=>Math.min(m,Math.abs(c.x-x0)),1e9);if(d>bestD){bestD=d;bx=x0}}
+    const amp=Math.max(0,Math.min(150,bestD-w/2-230));
+    if(bestD>w/2+230)T_.rv={x0:bx,amp,per:800+rnd()*500,ph:rnd()*6.28,w,br:[WH/2,WH*(0.18+rnd()*0.2)+(rnd()<.5?0:WH*0.42)],bh:85,fl:0,fs:'idle',ft:0};
+  }
+  const R=T_.rv;
+  const notRiver=(x,y,r)=>!R||Math.abs(x-riverX(R,y))>riverW({w:R.w,fl:1})/2+r*0.3;
+  const nRidge=kind==='mount'?6:kind==='rivermount'?4:kind==='forest'?2:2;
+  for(let i=0;i<nRidge;i++){
+    for(let t=0;t<30;t++){
+      let x=300+rnd()*(xmax-300),y=150+rnd()*(WH-300);const ang=rnd()*6.28,n=3+Math.floor(rnd()*3),pts=[];
+      let okR=true;
+      for(let k=0;k<n;k++){const r=70+rnd()*55;if(!free(x,y,r)||!notRiver(x,y,r)){okR=false;break}pts.push({x,y,r});x+=Math.cos(ang)*r*1.5;y+=Math.sin(ang)*r*1.5}
+      if(okR){T_.mt.push(...pts);break}
+    }
+  }
+  const nF=kind==='forest'?9:kind==='plain'?6:4;
+  for(let i=0;i<nF;i++)for(let t=0;t<30;t++){
+    const r=130+rnd()*110,x=200+rnd()*(xmax-200),y=150+rnd()*(WH-300);
+    if(free(x,y,r)&&notRiver(x,y,r)&&!T_.mt.some(m=>Math.hypot(m.x-x,m.y-y)<m.r+r*0.7)){T_.fo.push({x,y,r,st:0});break}
+  }
+  return T_;
+}
+function addBlaze(x,y,r,t,team,dps,fo){blazes.push({x,y,r,t,max:t,team,dps,tk:0.2,fo})}
+function igniteForests(x,y,r,team){const T_=S.ter;if(!T_)return;for(const f of T_.fo)if(f.st===0&&Math.hypot(f.x-x,f.y-y)<f.r+r*0.6){f.st=1;addBlaze(f.x,f.y,f.r*0.95,10,team,18,f);popText(f.x,f.y-30,'林木燃烧!','#fa6')}}
+function startFlood(a){
+  const R=S.ter&&S.ter.rv;if(!R||R.fs!=='idle')return false;
+  R.fs='warn';R.ft=2.6;banner('水计!速离河岸!');say(a?a.name:'军师','决堤放水!河岸诸君速退!');sfx(160,.6,'sine',.08,40);return true;
+}
+function terrainUpdate(dt){
+  const T_=S.ter;if(!T_)return;
+  const R=T_.rv;
+  if(R){
+    if(R.fs==='warn'){R.ft-=dt;R.fl=0.1+0.06*Math.sin(time*10);if(R.ft<=0){R.fs='flood';R.ft=8}}
+    else if(R.fs==='flood'||R.fs==='recede'){
+      if(R.fs==='flood'){R.ft-=dt;R.fl=Math.min(1,R.fl+dt/1.2);if(R.ft<=0)R.fs='recede'}
+      else{R.fl=Math.max(0,R.fl-dt/2.5);if(R.fl<=0){R.fl=0;R.fs='idle'}}
+      for(const e of enemies){if(e.hp<=0||e.fixed)continue;if(inWater(e.x,e.y)){e.hp-=dt*(e.big?16:e.eng?20:36);e.stun=Math.max(e.stun,0.15);if(Math.random()<dt*3)popText(e.x,e.y-26,'溺','#6bf');if(e.hp<=0)kill(e,true)}}
+    }
+  }
+  for(const b of blazes){
+    b.t-=dt;b.tk-=dt;
+    if(b.tk<=0){b.tk=0.5;
+      if(b.team==='ally'){for(const e of enemies){if(e.hp<=0||e.fixed&&!e.eng)continue;if(Math.hypot(e.x-b.x,e.y-b.y)<b.r+e.r){e.hp-=b.dps*0.5*(e.big?0.4:e.eng?0.6:1);e.stun=Math.max(e.stun,0.1);if(Math.random()<0.4)popText(e.x,e.y-26,'焚','#f84');if(e.hp<=0)kill(e,true)}}}
+      else{if(!P.dead&&Math.hypot(P.x-b.x,P.y-b.y)<b.r+P.r)damagePlayer(b.dps*0.5);for(const a of allies)if(!a.eng&&Math.hypot(a.x-b.x,a.y-b.y)<b.r+a.r)a.hp-=b.dps*0.5}
+      if(!b.fo)igniteForests(b.x,b.y,b.r,b.team);else igniteForests(b.x,b.y,b.r*0.5,b.team);
+    }
+    if(b.t<=0&&b.fo)b.fo.st=2;
+  }
+  blazes=blazes.filter(b=>b.t>0);
+}
+function pickStratagem(a,manual){
+  let best=null,bs=0;
+  for(const e of enemies){if(e.hp<=0||dist(e,P)>800)continue;let sc=0;for(const o of enemies)if(o.hp>0&&Math.hypot(o.x-e.x,o.y-e.y)<150)sc+=o.big?4:o.eng?2:1;if(sc>bs){bs=sc;best=e}}
+  if(!best||bs<(manual?4:9))return null;
+  const R=S.ter&&S.ter.rv;
+  if(R&&R.fs==='idle'){const half=riverW({w:R.w,fl:1})/2;let n=0;for(const e of enemies)if(e.hp>0&&!e.fixed&&Math.abs(e.x-riverX(R,e.y))<half&&dist(e,P)<900)n++;if(n>=6)return{type:'flood',x:best.x,y:best.y}}
+  return{type:Math.random()<0.7?'fire':'volley',x:best.x,y:best.y};
+}
+function doStratagem(a){
+  const tg=a.tg;if(!tg)return;a.tg=null;
+  if(tg.type==='flood'&&!startFlood(a))tg.type='fire';
+  if(tg.type==='fire'){marks.push({x:tg.x,y:tg.y,r:175,t:1.2,max:1.2,dmg:35,team:'ally',blaze:true,col:0xff6a20});say(a.name,'火计!烈焰焚敌!');banner('火计!')}
+  else if(tg.type==='volley'){for(let i=0;i<11;i++){const an=Math.random()*6.28,r=i?rand(30,170):0;marks.push({x:tg.x+Math.cos(an)*r,y:tg.y+Math.sin(an)*r,r:70,t:1.0+i*0.09,max:1.0+i*0.09,dmg:70,team:'ally',col:0x66aaff})}say(a.name,'万箭齐发!');banner('乱箭!')}
+  sfx(300,.4,'sawtooth',.06,200);
+}
+function stratCmd(){
+  const a=allies.find(x=>x.strat);if(!a||(P.stCd||0)>0||a.cast>0)return;
+  const tg=pickStratagem(a,true);
+  if(!tg){if(!P._gt||time-P._gt>2){P._gt=time;say(a.name,'附近尚无可乘之敌。')}return}
+  a.tg=tg;a.cast=0.9;P.stCd=16;
+}
+function stratAI(a,dt){
+  if(a.cast>0){a.cast-=dt;if(a.cast<=0)doStratagem(a);return}
+  let near=null,nd=1e9;for(const e of enemies){if(e.hp<=0||e.fixed)continue;const d=dist(a,e);if(d<nd){nd=d;near=e}}
+  const dP=dist(a,P),ox=a.x,oy=a.y;
+  if(near&&nd<180){a.x+=(a.x-near.x)/nd*a.spd*1.2*dt;a.y+=(a.y-near.y)/nd*a.spd*1.2*dt;a.face=Math.atan2(a.y-near.y,a.x-near.x)}
+  else if(dP>220){a.x+=(P.x-a.x)/dP*a.spd*1.5*dt;a.y+=(P.y-a.y)/dP*a.spd*1.5*dt;a.face=Math.atan2(P.y-a.y,P.x-a.x)}
+  const m=terSlow(a);if(m<1){a.x=ox+(a.x-ox)*m;a.y=oy+(a.y-oy)*m}
+  a.auto=(a.auto??6)-dt;
+  if((P.stCd||0)<=0&&a.auto<=0){a.auto=2;const tg=pickStratagem(a,false);if(tg){a.tg=tg;a.cast=0.9;P.stCd=16}}
+}
+// ---------- combat ----------
+function popText(x,y,s,c){texts.push({x,y,t:0.6,s,c})}
+function hurtEnemy(e,dmg,kb,ang,stun=0.25,kind=0){
+  if(e.hp<=0)return;
+  if(e.fixed){kb=0;stun=0}
+  if(e.type==='shield'&&(kind===0||kind===4)&&Math.abs(angDiff(e.face,ang+Math.PI))<1.15){dmg*=0.15;kb*=0.2;stun=0;popText(e.x,e.y-32,'格挡','#8cf');sfx(950,.06,'square',.04)}
+  const light=e.type==='foot'||e.type==='archer'||e.type==='cav'||e.type==='shield';
+  e.hp-=dmg;e.stun=Math.max(e.stun,light?stun:stun*0.25);
+  e.kx=Math.cos(ang)*kb*(light?1:0.3);e.ky=Math.sin(ang)*kb*(light?1:0.3);
+  popText(e.x,e.y-22,String(Math.round(dmg)),'#fff');
+  for(let i=0;i<4;i++)fx.push({x:e.x,y:e.y,vx:rand(-120,120),vy:rand(-120,120),t:0.3,c:'#d44',r:2});
+  combo++;comboT=2.4;
+  P.musou=Math.min(P.maxMusou,P.musou+(light?0.9:1.6)*(kind===4?0.5:1)*(P.h.musouBonus||1)*P.mum*(save.cleared.includes(3)?1.2:1));
+  if(e.hp<=0)kill(e,false);
+}
+function kill(e,byAlly){
+  if(!byAlly){ko++;save.ko[G.hero]=(save.ko[G.hero]||0)+1;
+    if(heroLevel(G.hero)>P.lv){P.lv=heroLevel(G.hero);P.maxhp=P.h.hp*(1+0.1*(P.lv-1))*(1+P.gm.hp);P.dm=P.h.dmg*(1+0.07*(P.lv-1))*(1+P.gm.dm);
+      P.hp=Math.min(P.maxhp,P.hp+P.maxhp*0.3);banner('等级提升!Lv.'+P.lv);sfx(660,.4,'triangle',.08,500)}}
+  for(let i=0;i<8;i++)fx.push({x:e.x,y:e.y,vx:rand(-180,180),vy:rand(-180,180),t:0.5,c:'#a11',r:3});
+  if(!e.big){
+    if(e.eng){shake=Math.max(shake,0.3);sfx(90,.4,'sawtooth',.08,-40);popText(e.x,e.y-40,'摧毁!','#fc6')}
+    else{const sg=(S.siege||S.defend)?2:1;if(Math.random()<0.035*sg)drops.push({x:e.x,y:e.y,k:'meat'});if(Math.random()<0.08)drops.push({x:e.x,y:e.y,k:'orb'});
+      if(Math.random()<((e.type==='halberd'||e.type==='xbow')?0.03:0.012))dropGear(e.x,e.y,genGear(rollR(0,1)))}
+  }else{
+    for(let i=0;i<3;i++)drops.push({x:e.x+rand(-24,24),y:e.y+rand(-24,24),k:i===0?'meat':'orb'});
+    if(e.type==='officer'){dropGear(e.x,e.y,genGear(rollR(1,2)));if(Math.random()<0.3)dropGear(e.x,e.y,genGear(rollR(0,1)))}
+    else if(e.type==='boss'){dropGear(e.x,e.y,genGear(rollR(2,3)));dropGear(e.x,e.y,genGear(rollR(1,3)));dropGear(e.x,e.y,genGear(rollR(1,2)))}
+    tryRecruit(e);
+    shake=0.5;hitstop=0.12;sfx(120,.5,'sawtooth',.1,-60);
+    if(e.type==='officer'){
+      const c=camps.find(c=>c.cap===e);
+      if(c){c.alive=false;c.cap=null;const f=S.say.fall[fallen]||S.say.fall[S.say.fall.length-1];say(f[0],f[1]);fallen++;
+        banner('击破 '+e.name+'!');
+        for(let k=0;k<8;k++)spawnAlly(c.x+rand(-120,120),c.y+rand(-120,120));
+        if(((S.fire&&fallen===S.fire)||S.fireCamp===c.idx)&&!fireOn){fireOn=true;const fl=S.say.fire,fc=S.fireCamp!=null,sref=S;setTimeout(()=>{if(S!==sref||!G.running)return;say(...fl);banner(fc?'粮仓起火!':'东风起!火攻!')},1500)}
+      }
+    }else if(e.type==='boss'){
+      G.over='win';say(...S.say.down);banner(e.name+' 已被讨取!');
+    }
+  }
+}
+function playerAttack(kind){
+  let range,arc,dmg,kb;const rc=P.h.reach*(P.mounted?1.15:1)*WP().rm;
+  if(kind===0){const s=P.comboStep;range=(64+s*10)*rc;arc=Math.PI*(0.8+0.1*s);dmg=(15+s*4)*P.dm;kb=180+s*60;
+    if(s===3){range*=1.5;arc=Math.PI*1.7;dmg*=1.6;kb=540}}
+  else if(kind===1){range=125*rc;arc=Math.PI*2;dmg=32*P.dm;kb=640}
+  else{range=135*rc;arc=Math.PI*2;dmg=24*P.dm;kb=500}
+  {const W=WP();if(kind===0)arc*=W.am;dmg*=W.dm;kb*=P.h.kbm||1;if(P.rage>0)dmg*=1.3}
+  if(P.mounted)dmg*=0.9;
+  let hit=0;
+  for(const e of enemies){
+    if(e.hp<=0)continue;
+    if(dist(P,e)>range+e.r)continue;
+    const a=Math.atan2(e.y-P.y,e.x-P.x);
+    if(arc<Math.PI*2&&Math.abs(angDiff(a,P.face))>arc/2)continue;
+    hurtEnemy(e,dmg,kb,a,0.25,kind);hit++;
+  }
+  if(S.siege&&cityObj&&cityObj.hp>0&&dist(P,cityObj)<range+cityObj.r){
+    const ga=Math.atan2(cityObj.y-P.y,cityObj.x-P.x);
+    if(arc>=Math.PI*2||Math.abs(angDiff(ga,P.face))<arc/2+0.5){damageGate(dmg*(kind===0?0.9:1.4));hit++;P.musou=Math.min(P.maxMusou,P.musou+0.3)}
+  }
+  P.swing=0.22;P.swingKind=kind;P.swingRange=range;P.swingArc=arc;P.swingDir=(kind===0&&P.comboStep%2)?-1:1;
+  sfx(kind?180:300,.12,'sawtooth',.04,-100);
+  if(hit&&kind<2){hitstop=0.025+0.02*kind;shake=Math.max(shake,kind?0.15:0.04)}
+}
+function musou(){
+  if(P.musou<50||P.ult>0||P.dead)return;
+  P.ult=1.7;P.musou=0;P.inv=2;P.ultTick=0;banner('无 双 乱 舞!');sfx(440,.5,'triangle',.08,400);
+}
+const WP=()=>({rm:1,am:P.h.arcm||1,dm:1,as:1});
+function aimAngle(maxd){
+  if(mouse.l||mouse.r){const [mx,my]=mouseWorld();return Math.atan2(my-P.y,mx-P.x)}
+  let b=null,bs=1e9;for(const e of enemies){const d=dist(P,e);if(d>maxd)continue;const sc=d*(1+0.6*Math.abs(angDiff(Math.atan2(e.y-P.y,e.x-P.x),P.face)));if(sc<bs){bs=sc;b=e}}
+  return b?Math.atan2(b.y-P.y,b.x-P.x):P.face;
+}
+function useSkill(){
+  if((P.skillCd||0)>0||P.dead||P.ult>0||G.over||P.dash)return;
+  const h=P.h;
+  if(h.skill==='dash'){const o=h.sk,a=aimAngle(420);P.face=a;P.dash={t:0.22,vx:Math.cos(a)*o.dist/0.22,vy:Math.sin(a)*o.dist/0.22,w:o.w,dmg:o.dmg,kb:o.kb,hit:new Set()};P.inv=Math.max(P.inv,o.inv?0.5:0.3);P.dodgeT=0;P.mounted=false}
+  else if(h.skill==='roar'){
+    const R=300;waves.push({x:P.x,y:P.y,t:0,max:0.7,R,col:0xff5030});shake=0.4;
+    enemies.forEach(e=>{if(e.hp>0&&dist(e,P)<R)hurtEnemy(e,28*P.dm,380,Math.atan2(e.y-P.y,e.x-P.x),1.6,6)});
+    allies.forEach(a=>{if(dist(a,P)<R+250)a.buff=7});P.rage=7;
+  }
+  else if(h.skill==='waves'){const a0=aimAngle(600);P.face=a0;for(const o of [-0.3,0,0.3]){const a=a0+o;parrows.push({x:P.x+Math.cos(a)*24,y:P.y+Math.sin(a)*24,vx:Math.cos(a)*640,vy:Math.sin(a)*640,t:0.95,dmg:26*P.dm,pierce:8,hit:new Set(),kind:'orb',hr:18,col:0xffd060})}P.swing=0.16;P.swingKind=3;P.swingArc=0;P.swingRange=0}
+  else if(h.skill==='spin'){P.spin=1.5;P.spinT=0;shake=0.3}
+  else if(h.skill==='snipe'){const a=aimAngle(900);P.face=a;parrows.push({x:P.x+Math.cos(a)*24,y:P.y+Math.sin(a)*24,vx:Math.cos(a)*1700,vy:Math.sin(a)*1700,t:0.65,dmg:80*P.dm,pierce:99,hit:new Set(),kind:'bolt',hr:24});P.swing=0.2;P.swingKind=3;P.swingArc=0;P.swingRange=0;shake=0.2}
+  P.skillCd=h.skillCd*P.cdm;banner(h.skillName+'!');sfx(520,.25,'sawtooth',.06,300);
+}
+function fireBow(volley,useMouse){
+  let ang=P.face;
+  if(useMouse){const [mx,my]=mouseWorld();ang=Math.atan2(my-P.y,mx-P.x)}
+  else{let b=null,bs=1e9;for(const e of enemies){const d=dist(P,e);if(d>720)continue;const sc=d*(1+0.6*Math.abs(angDiff(Math.atan2(e.y-P.y,e.x-P.x),P.face)));if(sc<bs){bs=sc;b=e}}if(b)ang=Math.atan2(b.y-P.y,b.x-P.x)}
+  P.face=ang;
+  const n=volley?7:1,spread=volley?0.9:0;
+  for(let i=0;i<n;i++){const a=ang+(n>1?(i/(n-1)-0.5)*spread:0);
+    parrows.push({x:P.x+Math.cos(a)*22,y:P.y+Math.sin(a)*22,vx:Math.cos(a)*780,vy:Math.sin(a)*780,t:0.95,dmg:(volley?13:20)*P.dm,pierce:volley?1:3,hit:new Set()})}
+  P.atkT=(volley?0.9:0.3)*P.h.aspd;P.swing=0.14;P.swingKind=3;P.swingArc=0;P.swingRange=0;
+  sfx(volley?420:540,.09,'triangle',.04,-200);
+}
+function toggleMount(){
+  if(P.dead||P.ult>0)return;
+  if(P.mounted){P.mounted=false;banner('下马')}
+  else{if(P.horseHp<40){banner('战马疲惫,稍作休息');return}P.mounted=true;banner('上马!');sfx(220,.25,'triangle',.07,260)}
+}
+function trample(dt){
+  for(const e of enemies){
+    if(e.hp<=0||e.big||e.fixed)continue;
+    if(e.tr>0){e.tr-=dt;continue}
+    if(dist(P,e)<e.r+P.r+16){e.tr=0.35;hurtEnemy(e,20*P.dm,440,Math.atan2(e.y-P.y,e.x-P.x),0.5,3)}
+  }
+}
+function drum(){
+  if(P.drumCd>0||P.dead||G.over)return;
+  P.drumCd=24*(save.cleared.includes(1)?0.7:1);
+  banner('击鼓催阵!');shake=0.3;
+  [0,170,340].forEach((d,i)=>setTimeout(()=>sfx(i===2?62:84,.3,'sine',.22,-25),d));
+  waves.push({x:P.x,y:P.y,t:0,max:0.9,R:640,col:0xffc040,drum:true});
+  allies.forEach(a=>{if(dist(a,P)<700){a.buff=9;a.hp=Math.min(a.maxhp,a.hp+a.maxhp*0.3)}});
+  enemies.forEach(e=>{const d=dist(e,P);if(d<300&&!e.big){e.stun=Math.max(e.stun,0.9);const a=Math.atan2(e.y-P.y,e.x-P.x);e.kx=Math.cos(a)*320;e.ky=Math.sin(a)*320}});
+  P.musou=Math.min(P.maxMusou,P.musou+25);P.hp=Math.min(P.maxhp,P.hp+P.maxhp*0.08);
+}
+function damagePlayer(d){
+  if(P.inv>0||P.dead)return;
+  if(P.mounted){const hd=d*0.6;P.horseHp-=hd;d-=hd;if(P.horseHp<=0){P.mounted=false;P.horseHp=0;banner('战马倒下!');shake=0.4}}
+  P.hp-=d;P.inv=0.4;shake=0.25;combo=0;sfx(110,.2,'square',.07,-40);
+  popText(P.x,P.y-32,String(Math.round(d)),'#f66');
+  if(P.hp<=0){P.dead=true;G.over='lose';hitstop=0.2}
+}
+function bossSlam(e){
+  const R=e.R;shake=0.35;sfx(90,.4,'sawtooth',.09,-40);
+  if(dist(e,P)<R+P.r)damagePlayer(e.dmg*1.5);
+  allies.forEach(a=>{if(dist(a,e)<R)a.hp-=40});
+  for(let i=0;i<24;i++){const a=i/24*6.28;fx.push({x:e.x+Math.cos(a)*R*0.8,y:e.y+Math.sin(a)*R*0.8,vx:Math.cos(a)*100,vy:Math.sin(a)*100,t:0.4,c:'#fb6',r:4})}
+}
+
+// ---------- update ----------
+function update(dt){
+  time+=dt;const WW=S.world[0],WH=S.world[1];
+  // --- player ---
+  let mx=(keys.KeyD||keys.ArrowRight?1:0)-(keys.KeyA||keys.ArrowLeft?1:0);
+  let my=(keys.KeyS||keys.ArrowDown?1:0)-(keys.KeyW||keys.ArrowUp?1:0);
+  const ml=Math.hypot(mx,my);if(ml){mx/=ml;my/=ml}
+  P.inv=Math.max(0,P.inv-dt);P.swing=Math.max(0,P.swing-dt);P.atkT=Math.max(0,P.atkT-dt);
+  P.comboWin=Math.max(0,P.comboWin-dt);if(P.comboWin<=0)P.comboStep=0;
+  P.dodgeCd=Math.max(0,P.dodgeCd-dt);P.drumCd=Math.max(0,P.drumCd-dt);P.skillCd=Math.max(0,(P.skillCd||0)-dt);P.stCd=Math.max(0,(P.stCd||0)-dt);if(P.rage>0)P.rage-=dt;if(!P.mounted)P.horseHp=Math.min(P.horseMax,P.horseHp+5*dt);
+  const [mwx,mwy]=mouseWorld();
+  const aimNearest=()=>{let b=null,bd=190;for(const e of enemies){const d=dist(P,e);if(d<bd){bd=d;b=e}}return b};
+  const faceForAttack=useMouse=>{
+    if(useMouse){P.face=Math.atan2(mwy-P.y,mwx-P.x);return}
+    const t=aimNearest();if(t)P.face=Math.atan2(t.y-P.y,t.x-P.x);};
+  if(P.ult>0){
+    P.ult-=dt;P.ultTick-=dt;P.face+=dt*18;
+    if(P.ultTick<=0){P.ultTick=0.1;playerAttack(2);P.swing=0.12;
+      for(let i=0;i<8;i++){const a=Math.random()*6.28;fx.push({x:P.x+Math.cos(a)*20,y:P.y+Math.sin(a)*20,vx:Math.cos(a)*420,vy:Math.sin(a)*420,t:0.4,c:'#8cf',r:4})}}
+    if(P.ult<=0)P.inv=0.5;
+  }else if(P.dodgeT>0){
+    P.dodgeT-=dt;P.x+=P.vx*dt;P.y+=P.vy*dt;
+    fx.push({x:P.x,y:P.y,vx:0,vy:0,t:0.25,c:'rgba(255,255,255,.35)',r:12});
+  }else if(P.dash){
+    const d=P.dash;d.t-=dt;P.x+=d.vx*dt;P.y+=d.vy*dt;P.inv=Math.max(P.inv,0.12);
+    fx.push({x:P.x,y:P.y,vx:0,vy:0,t:0.3,c:'rgba(255,230,160,.5)',r:14});
+    for(const e of enemies){if(e.hp<=0||d.hit.has(e))continue;if(dist(P,e)<d.w/2+e.r+8){d.hit.add(e);hurtEnemy(e,d.dmg*15*P.dm,d.kb,Math.atan2(d.vy,d.vx),0.5,6)}}
+    if(S.siege&&cityObj&&cityObj.hp>0&&!d.gate&&dist(P,cityObj)<cityObj.r+40){d.gate=true;damageGate(d.dmg*30*P.dm)}
+    if(d.t<=0){P.dash=null;shake=Math.max(shake,0.15)}
+  }else if(!P.dead){
+    if(ml)P.face=Math.atan2(my,mx);
+    if(mouse.l||mouse.r)P.face=Math.atan2(mwy-P.y,mwx-P.x);
+    if(P.spin>0){P.spin-=dt;P.spinT-=dt;if(P.spinT<=0){P.spinT=0.16;playerAttack(2);P.swing=0.12}}
+    const slow=P.swing>0?(P.mounted?0.8:0.55):1,spd=P.h.spd*P.spdm*slow*terSlow(P)*(P.mounted?1.75:1);
+    P.x+=mx*spd*dt;P.y+=my*spd*dt;if(P.mounted&&ml)trample(dt);
+    if((keys.ShiftLeft||keys.ShiftRight)&&P.dodgeCd<=0&&!P.mounted){
+      const a=ml?Math.atan2(my,mx):P.face+Math.PI;P.vx=Math.cos(a)*640;P.vy=Math.sin(a)*640;
+      P.dodgeT=0.2;P.dodgeCd=0.65;P.inv=0.32;sfx(500,.15,'sine',.04,-300);
+    }
+    if((keys.KeyJ||keys.KeyZ||mouse.l)&&P.atkT<=0){
+      if(P.weapon==='bow'){fireBow(false,mouse.l)}else{
+      faceForAttack(mouse.l);playerAttack(0);
+      P.atkT=(P.comboStep===3?0.5:0.24)*P.h.aspd*WP().as;
+      P.comboStep=(P.comboStep+1)%4;P.comboWin=0.7;}
+    }
+    if((keys.KeyK||keys.KeyX||mouse.r)&&P.atkT<=0){
+      if(P.weapon==='bow'){fireBow(true,mouse.r)}else{faceForAttack(mouse.r);playerAttack(1);P.atkT=0.75*P.h.aspd;P.comboStep=0;}
+    }
+    if(keys.Space)musou();
+    if(keys.KeyE&&!P._e){P._e=true;toggleMount()}if(!keys.KeyE)P._e=false;
+    if(keys.KeyQ)drum();
+    if(keys.KeyL)useSkill();
+    if(keys.KeyG)stratCmd();
+    if(keys.KeyF&&!P._f){P._f=true;toggleDeploy()}if(!keys.KeyF)P._f=false;
+  }
+  P.x=clamp(P.x,20,WW-20);P.y=clamp(P.y,20,WH-20);if(S.city)wallPush(P,'ally');if(S.ter)terPush(P);
+  P.musou=Math.min(P.maxMusou,P.musou+dt*0.5);
+  if(comboT>0){comboT-=dt;if(comboT<=0)combo=0}
+
+  // --- spawning / events ---
+  camps.forEach(c=>{
+    if(!c.alive)return;
+    if(!c.capSpawned&&dist(P,c)<1000){
+      c.capSpawned=true;
+      c.cap=spawnEnemy('officer',c.x,c.y,{name:c.name,col:c.col});
+      const l=S.say.cap[c.idx];if(l)say(l[0],l[1]);banner('敌将 '+c.name+' 出现!');
+    }
+    c.spawnT-=dt;
+    if(c.spawnT<=0&&enemies.length<190){c.spawnT=2.4/D().sp;const cnt=5+Math.min(4,Math.floor(time/80));for(let i=0;i<cnt;i++)spawnEnemy(pickType(),c.x+rand(-80,80),c.y+rand(-80,80))}
+  });
+  if(cityObj){
+    if(S.siege){
+      if(cityObj.hp>0){S._sp-=dt;if(S._sp<=0&&enemies.length<170){S._sp=3.5/D().sp;for(let i=0;i<3;i++)spawnEnemy(pickType(),S.city.cx+rand(-120,120),S.city.cy+rand(-120,120))}}
+      else if(!bossE)breakGate();
+    }else defendWaves(dt);
+  }
+  if(!bossE&&!cityObj&&camps.every(c=>!c.alive)){
+    const b=S.boss;
+    spawnBoss(b.x,b.y);
+  }
+  // ally reinforcements
+  if(!P.dead){S._rt=(S._rt||0)-dt;
+    if(S._rt<=0){S._rt=4;if(allies.filter(a=>!a.name).length<(S.defend?60:42))for(let i=0;i<3;i++)(S.defend?spawnAlly(S.city.cx+rand(150,330),S.city.cy+rand(-220,220)):spawnAlly(clamp(P.x-rand(250,500),80,WW-80),clamp(P.y+rand(-250,250),60,WH-60)))}}
+  // fire (赤壁)
+  if(fireOn){
+    fireT-=dt;
+    if(fireT<=0){fireT=0.28;
+      const pool=enemies.filter(e=>e.x>WW*0.35);
+      for(let i=0;i<2;i++){const t=pool.length?pool[Math.floor(Math.random()*pool.length)]:null;
+        fires.push(t?{x:t.x+rand(-30,30),y:t.y+rand(-30,30),r:rand(45,70),t:5}:{x:rand(WW*0.5,WW-100),y:rand(100,WH-100),r:rand(45,70),t:5})}}
+    for(const f of fires){f.t-=dt;
+      for(const e of enemies){if(e.hp>0&&Math.hypot(e.x-f.x,e.y-f.y)<f.r){e.hp-=(e.big?10:26)*dt;if(e.hp<=0)kill(e,true)}}
+      if(!P.dead&&P.ult<=0&&Math.hypot(P.x-f.x,P.y-f.y)<f.r)P.hp-=7*dt,P.hp<=0&&!P.dead&&(P.dead=true,G.over='lose');}
+    fires=fires.filter(f=>f.t>0);
+  }
+
+  // --- allies ---
+  for(const a of allies){
+    a.cd-=dt;if(a.buff>0)a.buff-=dt;const sm=a.buff>0?1.3:1,bm=a.buff>0?2:1;
+    if(a.eng){engineAllyAI(a,dt);a.x=clamp(a.x,10,WW-10);a.y=clamp(a.y,10,WH-10);continue}
+    if(a.strat){stratAI(a,dt);a.x=clamp(a.x,10,WW-10);a.y=clamp(a.y,10,WH-10);continue}
+    const aox=a.x,aoy=a.y;
+    let tgt=null,td=a.name?380:300;
+    for(const e of enemies){const d=dist(a,e);if(d<td){td=d;tgt=e}}
+    let gx,gy;
+    if(tgt){gx=tgt.x;gy=tgt.y;a.face=Math.atan2(gy-a.y,gx-a.x);
+      if(td<a.r+tgt.r+10){ if(a.cd<=0){a.cd=(a.name?0.8:1)/(bm>1?1.5:1);tgt.hp-=a.dmg*bm;tgt.stun=Math.max(tgt.stun,0.12);
+          for(let i=0;i<2;i++)fx.push({x:tgt.x,y:tgt.y,vx:rand(-80,80),vy:rand(-80,80),t:0.25,c:'#d44',r:2});
+          if(tgt.hp<=0)kill(tgt,true)}}
+      else{const d=td||1;a.x+=(gx-a.x)/d*a.spd*sm*dt;a.y+=(gy-a.y)/d*a.spd*sm*dt}
+    }else{
+      if(S.siege&&cityObj&&cityObj.hp>0){const dd=dist(a,cityObj)||1;a.face=Math.atan2(cityObj.y-a.y,cityObj.x-a.x);
+        if(dd<cityObj.r+a.r+16){if(a.cd<=0){a.cd=a.name?0.8:1;damageGate(a.dmg*0.45*bm)}}
+        else{a.x+=(cityObj.x-a.x)/dd*a.spd*sm*dt;a.y+=(cityObj.y-a.y)/dd*a.spd*sm*dt}}
+      else{const d=dist(a,P),cu=d>700?2.4:1;if(d>180){a.x+=(P.x-a.x)/d*a.spd*sm*cu*dt;a.y+=(P.y-a.y)/d*a.spd*sm*cu*dt}}
+    }
+    if(S.ter){const m=terSlow(a);if(m<1){a.x=aox+(a.x-aox)*m;a.y=aoy+(a.y-aoy)*m}}
+    a.x=clamp(a.x,10,WW-10);a.y=clamp(a.y,10,WH-10);
+  }
+  allies=allies.filter(a=>a.hp>0);
+  if(S.city)for(const a of allies)if(!a.fixed)wallPush(a,'ally');
+  if(S.ter)for(const a of allies)if(!a.fixed)terPush(a);
+
+  // --- enemies ---
+  for(const e of enemies){
+    if(e.hp<=0)continue;
+    if(e.eng){if(e.fixed)emplaceAI(e,dt);else ramAI(e,dt);continue}
+    const eox=e.x,eoy=e.y;
+    // choose target
+    let tx=P.x,ty=P.y,tgt=P,d=dist(e,P);
+    if(S.defend&&cityObj&&cityObj.hp>0){const cd=dist(e,cityObj);if(cd<d||d>380){tgt=cityObj;tx=cityObj.x;ty=cityObj.y;d=cd}}
+    for(const a of allies){const ad=dist(e,a);if(ad<d-40&&ad<260){tgt=a;tx=a.x;ty=a.y;d=ad}}
+    if(P.dead&&tgt===P)continue;
+    const dx=tx-e.x,dy=ty-e.y,dd=Math.hypot(dx,dy)||1;
+    e.face=Math.atan2(dy,dx);
+    if(e.stun>0)e.stun-=dt;
+    e.x+=e.kx*dt;e.y+=e.ky*dt;e.kx*=Math.pow(0.002,dt);e.ky*=Math.pow(0.002,dt);
+    const hitTgt=dmg=>{if(tgt===P)damagePlayer(dmg);else tgt.hp-=dmg*(tgt.isCity?0.22:(tgt.eng==='ram'?0.3:0.8))};
+    let busy=false;
+    if(e.big){
+      if(e.summon&&!e.summoned&&e.hp<e.maxhp*0.5&&e.type==='boss'){e.summoned=true;say(...S.say.half);
+        for(let i=0;i<8;i++){const a=i/8*6.28;spawnEnemy('foot',e.x+Math.cos(a)*70,e.y+Math.sin(a)*70)}}
+      if(e.type==='boss'&&!e.rage&&e.hp<e.maxhp*0.3){e.rage=true;e.spd*=1.2;banner(e.name+' 狂暴!');shake=0.5;sfx(80,.6,'sawtooth',.1,-30)}
+      const rg=e.rage?1.5:1;
+      e.pt-=dt*rg;if(e.sumCd>0)e.sumCd-=dt;
+      if(e.state==='wind'){busy=true;e.w-=dt*rg;if(e.w<=0){bossSlam(e);e.state='walk';e.pt=rand(2.4,4.2)/D().ag}}
+      else if(e.state==='charge'){busy=true;e.ct-=dt;e.x+=e.cx*dt;e.y+=e.cy*dt;
+        if(!e.hitC&&dist(e,P)<e.r+P.r+6){e.hitC=true;damagePlayer(e.dmg*1.3)}
+        if(e.ct<=0){e.state='walk';e.pt=rand(2.5,4)}}
+      else if(e.state==='whirl'){busy=true;e.wt-=dt;e.wh=(e.wh||0)-dt;
+        const sp=e.spd*0.9;e.x+=dx/dd*sp*dt;e.y+=dy/dd*sp*dt;
+        if(e.wh<=0){e.wh=0.3;const R=125;if(dist(e,P)<R+P.r)damagePlayer(e.dmg*0.7);allies.forEach(a=>{if(dist(a,e)<R)a.hp-=20});
+          for(let i=0;i<10;i++){const a=i/10*6.28;fx.push({x:e.x+Math.cos(a)*R*.8,y:e.y+Math.sin(a)*R*.8,vx:Math.cos(a)*120,vy:Math.sin(a)*120,t:.3,c:'#fb6',r:3})}}
+        if(e.wt<=0){e.state='walk';e.pt=rand(2.4,4)}}
+      else if(e.state==='leapw'){busy=true;e.lw-=dt;if(e.lw<=0){e.state='walk';e.pt=rand(2.4,4)}}
+      else if(e.state==='cast'){busy=true;e.cw-=dt;if(e.cw<=0){
+          if(e.fireWave){e.fireWave=false;const base=Math.atan2(P.y-e.y,P.x-e.x);for(const o of [-0.35,0,0.35])projectiles.push({x:e.x,y:e.y,vx:Math.cos(base+o)*400,vy:Math.sin(base+o)*400,t:2.2,dmg:e.dmg*0.9,hr:16,kind:'orb',pierce:true})}
+          if(e.fireNow){e.fireNow=false;for(let i=0;i<5;i++){const a=Math.random()*6.28,r=i?rand(60,260):0;marks.push({x:P.x+Math.cos(a)*r,y:P.y+Math.sin(a)*r,r:120,t:1.3+i*0.12,max:1.3+i*0.12,dmg:e.dmg*0.6,col:0xff6a20,blaze:true,team:'enemy',bdps:e.dmg*0.45,adm:20})}}
+          if(e.sumNow){e.sumNow=false;e.sumCd=26;say(e.name,'众将听令!');for(let i=0;i<6;i++){const a=i/6*6.28;spawnEnemy(pickType(),e.x+Math.cos(a)*80,e.y+Math.sin(a)*80)}}
+          e.state='walk';e.pt=rand(2.4,4)}}
+      else if(e.pt<=0&&e.stun<=0&&d<760){
+        const k=chooseSkill(e,d);
+        if(k)popText(e.x,e.y-80,SKN[k],'#ffb060');
+        if(k==='slam'){e.state='wind';e.w0=e.w=0.85}
+        else if(k==='charge'){e.state='charge';e.ct=0.55;e.hitC=false;e.cx=dx/dd*560;e.cy=dy/dd*560}
+        else if(k==='whirl'){e.state='whirl';e.wt=1.7;e.wh=0}
+        else if(k==='leap'){e.state='leapw';e.lw=0.95;marks.push({x:P.x,y:P.y,r:120,t:0.95,max:0.95,dmg:e.dmg*1.6,leap:true,own:e,col:0xff5030,adm:35})}
+        else if(k==='volley'){e.state='cast';e.cw=0.6;for(let i=0;i<8;i++){const a=Math.random()*6.28,r=i?rand(40,280):0;marks.push({x:P.x+Math.cos(a)*r,y:P.y+Math.sin(a)*r,r:70,t:1.2+i*0.09,max:1.2+i*0.09,dmg:e.dmg*1.1,col:0xb070ff,adm:25})}}
+        else if(k==='wave'){e.state='cast';e.cw=0.6;e.fireWave=true}
+        else if(k==='summon'){e.state='cast';e.cw=0.8;e.sumNow=true}
+        else if(k==='fire'){e.state='cast';e.cw=0.7;e.fireNow=true}
+        else e.pt=0.6;
+      }
+    }
+    if(!busy&&e.stun<=0){
+      if(e.type==='archer'||e.type==='xbow'){
+        if(!e.fixed){if(d>320){e.x+=dx/dd*e.spd*dt;e.y+=dy/dd*e.spd*dt}
+        else if(d<190){e.x-=dx/dd*e.spd*dt;e.y-=dy/dd*e.spd*dt}}
+        e.atkCd-=dt;
+        if(e.atkCd<=0&&d<(e.fixed?520:430)){const xb=e.type==='xbow',sp=xb?560:330;e.atkCd=xb?2.9:2.3;projectiles.push({x:e.x,y:e.y,vx:dx/dd*sp,vy:dy/dd*sp,t:2,dmg:xb?e.dmg:e.dmg*0.8,hr:xb?5:3,kind:'arrow',pierce:xb})}
+      }else{
+        const range=e.r+(tgt===P?P.r:tgt.r)+(e.type==='halberd'?16:6);
+        if(dd>range){e.x+=dx/dd*e.spd*dt;e.y+=dy/dd*e.spd*dt}
+        e.atkCd-=dt;
+        if(dd<=range+8&&e.atkCd<=0){e.atkCd=(e.big?0.9:1.1)/D().ag;hitTgt(e.dmg)}
+      }
+    }
+    if(S.ter&&!e.fixed){const m=terSlow(e);if(m<1){e.x=eox+(e.x-eox)*m;e.y=eoy+(e.y-eoy)*m}}
+    for(const o of enemies){if(o===e||o.hp<=0)continue;
+      const ox=e.x-o.x,oy=e.y-o.y,od=Math.hypot(ox,oy),m=e.r+o.r;
+      if(od>0&&od<m){const f=(m-od)*0.5;e.x+=ox/od*f*0.5;e.y+=oy/od*f*0.5}}
+    e.x=clamp(e.x,10,WW-10);e.y=clamp(e.y,10,WH-10);
+  }
+  if(S.city)for(const e of enemies)if(!e.fixed)wallPush(e,'enemy');
+  if(S.ter)for(const e of enemies)if(!e.fixed)terPush(e);
+  if(S.defend&&cityObj&&cityObj.hp<=0&&!G.over){G.over='lose';banner('城门失守!')}
+  enemies=enemies.filter(e=>e.hp>0);
+  for(const p of projectiles){p.x+=p.vx*dt;p.y+=p.vy*dt;p.t-=dt;
+    const hr=p.hr||3,pd=p.dmg||6;
+    if(S.defend&&cityObj&&cityObj.hp>0&&Math.hypot(p.x-cityObj.x,p.y-cityObj.y)<cityObj.r){cityObj.hp-=pd*0.6;p.t=0;continue}
+    if(!P.dead&&Math.hypot(p.x-P.x,p.y-P.y)<P.r+hr&&!(p.hit&&p.hit.has(P))){damagePlayer(pd);if(p.pierce){p.hit=p.hit||new Set();p.hit.add(P)}else{p.t=0;continue}}
+    for(const a of allies){if(p.hit&&p.hit.has(a))continue;if(Math.hypot(p.x-a.x,p.y-a.y)<a.r+hr){a.hp-=pd*(a.eng==='ram'?0.3:0.8);if(p.pierce){p.hit=p.hit||new Set();p.hit.add(a)}else{p.t=0;break}}}}
+  projectiles=projectiles.filter(p=>p.t>0);
+  for(const a of parrows){
+    a.x+=a.vx*dt;a.y+=a.vy*dt;a.t-=dt;
+    if(S.siege&&cityObj&&cityObj.hp>0&&Math.hypot(a.x-cityObj.x,a.y-cityObj.y)<cityObj.r+6){damageGate(a.dmg*0.35);a.t=0;continue}
+    for(const e of enemies){
+      if(e.hp<=0||a.hit.has(e))continue;
+      if(Math.hypot(e.x-a.x,e.y-a.y)<e.r+(a.hr||5)){a.hit.add(e);hurtEnemy(e,a.dmg,170,Math.atan2(a.vy,a.vx),0.2,4);a.pierce--;if(a.pierce<=0){a.t=0;break}}
+    }
+  }
+  parrows=parrows.filter(a=>a.t>0);
+  for(const m of marks){m.t-=dt;if(m.t<=0&&!m.done){m.done=true;explodeMark(m)}}
+  marks=marks.filter(m=>!m.done);
+  terrainUpdate(dt);
+  for(const d of drops){
+    if(!P.dead&&dist(d,P)<30){d.got=true;sfx(880,.1,'sine',.04);
+      if(d.k==='gear')pickGear(d.item);
+      else if(d.k==='meat'){P.hp=Math.min(P.maxhp,P.hp+P.maxhp*0.18);popText(P.x,P.y-34,'回复','#7f7')}
+      else P.musou=Math.min(P.maxMusou,P.musou+7)}
+  }
+  drops=drops.filter(d=>!d.got);
+  if(S.city){S._sup=(S._sup??12)-dt;if(S._sup<=0){S._sup=12;if(drops.filter(d=>d.k!=='gear').length<18)scatterSupplies(2)}}
+  fx.forEach(f=>{f.x+=f.vx*dt;f.y+=f.vy*dt;f.t-=dt});fx=fx.filter(f=>f.t>0);
+  texts.forEach(t=>{t.y-=32*dt;t.t-=dt});texts=texts.filter(t=>t.t>0);
+  shake=Math.max(0,shake-dt);bannerT=Math.max(0,bannerT-dt);if(toast){toast.t-=dt;if(toast.t<=0)toast=null}
+  cam.x+=(P.x-W/2-cam.x)*Math.min(1,dt*6);cam.y+=(P.y-H/2-cam.y)*Math.min(1,dt*6);
+  cam.x=clamp(cam.x,0,Math.max(0,WW-W));cam.y=clamp(cam.y,0,Math.max(0,WH-H));
+}
+
+// ================= 3D RENDERING (Three.js) =================
+const T=THREE;
+const R3=new T.WebGLRenderer({canvas:document.getElementById('gl'),antialias:true});
+if('useLegacyLights' in R3)R3.useLegacyLights=true;
+R3.setPixelRatio(Math.min(devicePixelRatio,2));
+R3.shadowMap.enabled=true;R3.shadowMap.type=T.PCFSoftShadowMap;
+const scene=new T.Scene();
+const cam3=new T.PerspectiveCamera(48,1,5,7000);
+const hemi=new T.HemisphereLight(0xffffff,0x665544,0.95);scene.add(hemi);
+const sun=new T.DirectionalLight(0xfff0d0,0.9);sun.castShadow=true;sun.shadow.mapSize.set(2048,2048);
+{const sc=sun.shadow.camera;sc.left=-420;sc.right=420;sc.top=420;sc.bottom=-420;sc.near=10;sc.far=1800;sun.shadow.bias=-0.0005}
+scene.add(sun);scene.add(sun.target);
+let camZoom=1;addEventListener('wheel',e=>{camZoom=clamp(camZoom+e.deltaY*0.001,0.6,1.7)},{passive:true});
+function onResize(){R3.setSize(W,H);cam3.aspect=W/H;cam3.updateProjectionMatrix()}
+addEventListener('resize',onResize);onResize();
+const camPos=new T.Vector3(0,400,400);
+const _ray=new T.Raycaster(),_pl=new T.Plane(new T.Vector3(0,1,0),0),_hit=new T.Vector3(),_m2=new T.Vector2(),_v=new T.Vector3();
+function mouseWorld(){
+  _m2.set(mouse.x/W*2-1,-(mouse.y/H)*2+1);_ray.setFromCamera(_m2,cam3);
+  if(_ray.ray.intersectPlane(_pl,_hit))return[_hit.x,_hit.z];
+  return[P.x+Math.cos(P.face)*100,P.y+Math.sin(P.face)*100];
+}
+function scr(x,y,z){_v.set(x,y,z).project(cam3);return{x:(_v.x*0.5+0.5)*W,y:(-_v.y*0.5+0.5)*H,ok:_v.z<1&&_v.z>-1}}
+
+// ---- caches / helpers ----
+const MC={},GC={};
+const mat=(c,o)=>{const k=c+(o?JSON.stringify(o):'');return MC[k]||(MC[k]=new T.MeshLambertMaterial({color:c,...(o||{})}))};
+const geo=(k,f)=>GC[k]||(GC[k]=f());
+const BOX=(w,h,d)=>geo(`b${w},${h},${d}`,()=>new T.BoxGeometry(w,h,d));
+const CYL=(r1,r2,h,s=8)=>geo(`c${r1},${r2},${h},${s}`,()=>new T.CylinderGeometry(r1,r2,h,s));
+const CONE=(r,h,s=8)=>geo(`n${r},${h},${s}`,()=>new T.ConeGeometry(r,h,s));
+const SPH=(r,s=10)=>geo(`s${r},${s}`,()=>new T.SphereGeometry(r,s,s-2));
+function M(g,m,x=0,y=0,z=0){const o=new T.Mesh(g,m);o.position.set(x,y,z);return o}
+function radialTex(inner,outer){const c=document.createElement('canvas');c.width=c.height=64;const g=c.getContext('2d');
+  const gr=g.createRadialGradient(32,32,2,32,32,32);gr.addColorStop(0,inner);gr.addColorStop(1,outer);g.fillStyle=gr;g.fillRect(0,0,64,64);return new T.CanvasTexture(c)}
+const shadowTex=radialTex('rgba(0,0,0,.55)','rgba(0,0,0,0)');
+const fireTex=radialTex('rgba(255,240,150,1)','rgba(255,60,0,0)');
+const blazeSM=new T.SpriteMaterial({map:fireTex,color:0xff7a20,blending:T.AdditiveBlending,depthWrite:false,transparent:true});
+const shadowMat=new T.MeshBasicMaterial({map:shadowTex,transparent:true,depthWrite:false});
+function noiseTex(base,amt,rep,size=256){
+  const c=document.createElement('canvas');c.width=c.height=size;const g=c.getContext('2d');
+  g.fillStyle=base;g.fillRect(0,0,size,size);
+  for(let i=0;i<1600;i++){const v=(Math.random()-.5)*amt;g.fillStyle=v>0?`rgba(255,255,255,${v})`:`rgba(0,0,0,${-v})`;g.fillRect(Math.random()*size,Math.random()*size,rand(1,4),rand(1,4))}
+  const t=new T.CanvasTexture(c);t.wrapS=t.wrapT=T.RepeatWrapping;t.repeat.set(rep[0],rep[1]);if(T.SRGBColorSpace)t.colorSpace=T.SRGBColorSpace;t.anisotropy=4;return t}
+function flagTex(ch,col){const c=document.createElement('canvas');c.width=64;c.height=96;const g=c.getContext('2d');
+  g.fillStyle=col;g.fillRect(0,0,64,96);g.strokeStyle='#e8c45a';g.lineWidth=4;g.strokeRect(3,3,58,90);
+  g.fillStyle='#f4e6b0';g.font='bold 44px serif';g.textAlign='center';g.textBaseline='middle';g.fillText(ch,32,50);
+  const t=new T.CanvasTexture(c);if(T.SRGBColorSpace)t.colorSpace=T.SRGBColorSpace;return t}
+function mkFlag(ch,col,h=90,w=24,fh=34){
+  const g=new T.Group();g.add(M(CYL(1.2,1.4,h,6),mat(0x4a3220),0,h/2,0));
+  const f=new T.Mesh(new T.PlaneGeometry(w,fh),new T.MeshBasicMaterial({map:flagTex(ch,col),side:T.DoubleSide}));
+  f.position.set(w/2+1,h-fh/2-3,0);g.add(f);g.userData.flag=f;return g}
+
+// ---- weapons (axis points toward -Y from the hand) ----
+function weaponMesh(type,wl,acc){
+  const g=new T.Group();const steel=mat(0xcfd6dd,{emissive:0x222a30}),wood=mat(0x6b4a2a);
+  const shaft=(len,y0=6)=>g.add(M(CYL(0.9,0.9,len,6),wood,0,y0-len/2,0));
+  if(type==='sword'){g.add(M(BOX(1.6,wl*0.9,4),steel,0,-wl*0.45-2,0));g.add(M(BOX(2.5,2,9),mat(acc||0xe8c45a),0,-3,0));}
+  else if(type==='glaive'){shaft(wl);g.add(M(BOX(1.4,16,10),steel,0,-wl+4,3));g.add(M(CONE(2.2,6,6),steel,0,-wl-4,0).rotateX(Math.PI));g.add(M(SPH(2.2,6),mat(0xb03030),0,-wl+14,0))}
+  else if(type==='halberd'){shaft(wl);g.add(M(CONE(2,12,6),steel,0,-wl-5,0).rotateX(Math.PI));g.add(M(BOX(1.4,10,8),steel,4,-wl+8,0));g.add(M(BOX(1.4,10,8),steel,-4,-wl+8,0));g.add(M(BOX(2.5,2,2.5),mat(0xb03030),0,-wl+16,0))}
+  else if(type==='serpent'){shaft(wl);g.add(M(CONE(2.6,16,6),mat(0x888e96),0,-wl-8,0).rotateX(Math.PI));g.add(M(BOX(3,3,3),mat(0xb03030),0,-wl+10,0))}
+  else if(type==='staff'){shaft(wl);g.add(M(SPH(4.5,8),mat(0xf2d34a,{emissive:0x665510}),0,-wl-2,0))}
+  else{shaft(wl);g.add(M(CONE(2,10,6),steel,0,-wl-3,0).rotateX(Math.PI))}
+  return g;
+}
+const LOOKS={
+ 关羽:{helm:'hat',hc:0x1f6b3f,beard:0x151515,weapon:'glaive',cape:0x1f6b3f,wl:44},
+ 张飞:{helm:'plume',hc:0x222222,beard:0x111111,weapon:'serpent',cape:0x8a2222,wl:40},
+ 赵云:{helm:'plume',hc:0xe8eef6,weapon:'spear',cape:0x3a78c8,wl:44},
+ 曹操:{helm:'crown',hc:0x2a2a2a,weapon:'sword',cape:0x5a2e8a,wl:30},
+ 吕布:{helm:'pheasant',hc:0x8a1818,weapon:'halberd',cape:0xa01010,wl:46},
+ 刘备:{helm:'crown',hc:0x2f6a3a,weapon:'sword',cape:0x2f7a4a,wl:30},
+ 周瑜:{helm:'scholar',hc:0x2a4a8a,weapon:'sword',cape:0xc04a38,wl:30},
+ 黄盖:{helm:'none',hc:0x333,beard:0xbbbbbb,weapon:'serpent',cape:0xb04a30,wl:36},
+ 孙权:{helm:'crown',hc:0x333,weapon:'sword',cape:0xb04a30,wl:30},
+ 孙坚:{helm:'hat',hc:0x7a2a2a,weapon:'sword',cape:0xb04a30,wl:30},
+ 黄忠:{helm:'hat',hc:0x5a4a3a,beard:0xdddddd,weapon:'sword',cape:0x8a5a2a,wl:7},
+ 张角:{helm:'turban',hc:0xe6c01a,weapon:'staff',cape:0xd9b81a,wl:44},
+ 袁绍:{helm:'crown',hc:0x6a4a10,weapon:'sword',cape:0xb08a20,wl:30},
+ 曹纯:{helm:'plume',hc:0x223a7a,weapon:'spear',cape:0x2a4a8a,wl:44},
+ 许褚:{helm:'none',hc:0x333,weapon:'serpent',cape:0x5a2e8a,wl:38},
+ 司马懿:{helm:'scholar',hc:0x2a3a6a,weapon:'sword',cape:0x2a3a6a,wl:30},
+ 陆逊:{helm:'scholar',hc:0x8a2a2a,weapon:'sword',cape:0xc04a38,wl:30},
+ 诸葛亮:{helm:'scholar',hc:0xe8e8e0,weapon:'staff',cape:0x2a6a4a,wl:38},
+};
+
+// ---- figure builder ----
+function makeFigure(o){
+  const root=new T.Group(),body=new T.Group();root.add(body);
+  const lift=o.cav?15:0,col=o.col,dark=0x2b2622,skin=mat(0xe6c7a0);
+  const fig={root,body,ph:Math.random()*6,px:0,pz:0,a:0,an:0,hl:[],cast:!!o.cast};
+  if(o.cav){
+    const h=new T.Group();root.add(h);
+    h.add(M(BOX(36,13,13),mat(0x6b4a2e),0,16,0));h.add(M(BOX(10,16,8),mat(0x6b4a2e),20,24,0).rotateZ(-0.5));
+    h.add(M(BOX(12,7,7),mat(0x5a3d26),27,30,0));h.add(M(BOX(8,3,3),mat(0x222),-19,20,0).rotateZ(0.6));
+    for(const [x,z] of [[13,4.5],[13,-4.5],[-13,4.5],[-13,-4.5]]){const lg=new T.Group();lg.position.set(x,12,z);lg.add(M(BOX(3.5,12,3.5),mat(0x4e3420),0,-6,0));h.add(lg);fig.hl.push(lg)}
+    fig.horse=h;
+  }
+  const mkLeg=z=>{const l=new T.Group();l.position.set(0,16+lift,z);l.add(M(BOX(5.5,16,5.5),mat(dark),0,-8,0));body.add(l);return l};
+  fig.legL=mkLeg(o.cav?8:-4);fig.legR=mkLeg(o.cav?-8:4);
+  body.add(M(BOX(10,18,16),mat(col),0,25+lift,0));
+  body.add(M(BOX(11,8,17),mat(o.acc||0x555555),0,28+lift,0));
+  body.add(M(BOX(10.5,3,16.5),mat(0x2a2a2a),0,19+lift,0));
+  if(o.cape){const c=M(BOX(1.5,24,15),mat(o.cape),-6,28+lift,0);c.rotation.z=0.12;body.add(c)}
+  body.add(M(SPH(5.3),skin,0,39+lift,0));
+  const hc=o.hc||0x333333,hy=39+lift;
+  switch(o.helm){
+    case 'turban':body.add(M(CYL(5.9,5.9,3.5,10),mat(0xe6c01a),0,hy+3,0));body.add(M(SPH(2.4,6),mat(0xe6c01a),-5,hy+3,0));break;
+    case 'cone':body.add(M(CONE(6.2,9,8),mat(hc),0,hy+6,0));break;
+    case 'plume':body.add(M(SPH(5.9,8),mat(hc),0,hy+1.5,0));body.add(M(BOX(1.5,9,3),mat(o.acc||0xc03030),-1,hy+9,0));break;
+    case 'hat':body.add(M(CYL(6.4,6.4,5,10),mat(hc),0,hy+4,0));break;
+    case 'crown':body.add(M(BOX(8,3,10),mat(hc),0,hy+5,0));body.add(M(BOX(1.5,1.5,12),mat(0xe8c45a),0,hy+5.5,0));body.add(M(BOX(10,.6,5),mat(0x111),0,hy+7,0));break;
+    case 'scholar':body.add(M(BOX(7,6,8),mat(hc),0,hy+4.5,0));body.add(M(BOX(1.2,10,1.2),mat(hc),-5,hy+4,0));break;
+    case 'pheasant':body.add(M(SPH(5.9,8),mat(hc),0,hy+1.5,0));
+      body.add(M(BOX(1,22,1.5),mat(0xe8c45a),-3,hy+14,4).rotateX(-0.25));body.add(M(BOX(1,22,1.5),mat(0xe8c45a),-3,hy+14,-4).rotateX(0.25));break;
+    case 'none':break;
+    default:body.add(M(SPH(5.8,8),mat(hc),0,hy+1.5,0));
+  }
+  if(o.beard)body.add(M(BOX(3,9,6),mat(o.beard),3.2,hy-6,0));
+  const mkArm=z=>{const a=new T.Group();a.position.set(0,33+lift,z);a.add(M(BOX(4,14,4),mat(col),0,-7,0));a.add(M(SPH(2.2,6),skin,0,-14,0));body.add(a);return a};
+  fig.armL=mkArm(-10);fig.armR=mkArm(10);
+  const wl=o.wl||26,w=weaponMesh(o.weapon||'spear',wl,o.acc);w.position.set(0,-14,0);fig.armR.add(w);fig.weapon=w;
+  if(o.shield){fig.armL.add(M(BOX(2.5,21,14),mat(0x6b4a2a),4,-8,0));fig.armL.add(M(BOX(3,5,5),mat(0xc8c8c8),5,-8,0));fig.armL.add(M(BOX(2.8,23,2),mat(0x555555),4,-8,6.5));fig.armL.add(M(BOX(2.8,23,2),mat(0x555555),4,-8,-6.5))}
+  if(o.bow){const b=M(geo('bow',()=>new T.TorusGeometry(8,0.8,5,12,Math.PI)),mat(0x6b4a2a),0,-14,0);b.rotation.set(0,0,Math.PI/2);fig.armL.add(b)}
+  if(o.banner){const f=mkFlag(o.banner[0],o.banner[1],o.banner[2]||85);f.position.set(-8,lift+10,0);body.add(f);fig.banner=f}
+  root.scale.setScalar(o.scale||1);
+  const sh=new T.Mesh(geo('shp',()=>new T.CircleGeometry(1,16)),shadowMat);sh.rotation.x=-Math.PI/2;sh.position.y=0.6;sh.scale.setScalar(o.cav?22:13);root.add(sh);
+  if(o.cast)root.traverse(m=>{if(m.isMesh&&m!==sh)m.castShadow=true});
+  return fig;
+}
+function enemyOpts(e){
+  const st=G.stage,helm=S.helm||['turban','cone','plume'][st];
+  if(e.type==='boss'||e.type==='officer'){
+    const lk=LOOKS[e.name]||{};
+    return{col:e.col,acc:0x333333,helm:lk.helm||'cone',hc:lk.hc||0x222222,beard:lk.beard,weapon:lk.weapon||'halberd',cape:lk.cape||e.col,wl:lk.wl||42,
+      scale:e.type==='boss'?1.75:1.4,banner:[e.name[0],e.type==='boss'?'#3a1010':'#2a1a10',e.type==='boss'?110:95],cast:true};
+  }
+  const o={col:e.col,acc:0x6b5a40,helm,hc:st===1?0x3a3a3a:0x333333,weapon:'spear',wl:30};
+  if(e.type==='archer'||e.type==='xbow'){o.weapon='sword';o.wl=8;o.bow=true;if(e.type==='xbow'){o.scale=1.08;o.helm='cone'}}
+  if(e.type==='halberd'){o.weapon='halberd';o.wl=38;o.scale=1.2;o.helm='cone'}
+  if(e.type==='cav'){o.cav=true;o.scale=1.05;o.wl=34}
+  if(e.type==='shield'){o.shield=true;o.weapon='sword';o.wl=17;o.scale=1.08}
+  o.col=new T.Color(e.col).multiplyScalar(0.92+Math.random()*0.15).getHex();
+  return o;
+}
+function allyOpts(a){
+  if(a.name){const lk=LOOKS[a.name]||(a.strat?SLK:{});return{col:S.acol,acc:0xe8c45a,helm:lk.helm||'plume',hc:lk.hc||0x444444,beard:lk.beard,weapon:lk.weapon||'sword',cape:lk.cape,wl:lk.wl||30,scale:1.35,banner:[a.name[0],'#14406a',90],cast:true}}
+  return{col:S.acol,acc:0xcfd6dd,helm:['turban','plume','plume'][G.stage]==='turban'?'cone':'plume',hc:0x444444,acc2:0,weapon:'spear',wl:30};
+}
+function heroOpts(){
+  const h=P.h,lk=LOOKS[h.name]||{};
+  return{cav:P.mounted,col:h.color,acc:new T.Color(h.acc).getHex(),helm:lk.helm,hc:lk.hc,beard:lk.beard,...(P.h.bow?{weapon:'sword',wl:7,bow:true}:{weapon:lk.weapon,wl:lk.wl||P.h.wl}),cape:lk.cape,scale:1.35,cast:true};
+}
+
+// ---- pose ----
+function poseFig(f,dt,mv){
+  f.ph+=mv*dt*0.07;const sw=Math.min(1,mv/70),s=Math.sin(f.ph);
+  f.legL.rotation.z=s*0.85*sw;f.legR.rotation.z=-s*0.85*sw;
+  f.armL.rotation.z=-s*0.6*sw+0.12;f.armR.rotation.z=0.95;
+  f.body.position.set(0,Math.abs(s)*1.6*sw,0);f.body.rotation.set(0,0,0);
+  f.hl.forEach((l,i)=>{l.rotation.z=Math.sin(f.ph*0.9+(i%2?Math.PI:0)+(i>1?1.6:0))*0.8*sw});
+  if(f.horse)f.horse.position.y=Math.abs(s)*1.2*sw;
+}
+function thrust(f,k){const s=Math.sin(Math.min(1,k)*Math.PI);f.armR.rotation.z=0.95+0.65*s;f.armL.rotation.z=0.1-0.3*s;f.body.position.x=7*s;f.body.rotation.y=-0.3*s}
+function updateFig(f,ent,dt,faceAng){
+  const mvx=ent.x-f.px,mvz=ent.y-f.pz;f.px=ent.x;f.pz=ent.y;
+  const mv=dt>0?Math.min(260,Math.hypot(mvx,mvz)/dt):0;
+  f.root.position.set(ent.x,0,ent.y);
+  f.a+=angDiff(faceAng,f.a)*Math.min(1,dt*16);f.root.rotation.y=-f.a;
+  if(f.banner)f.banner.rotation.y=f.a;
+  poseFig(f,dt,mv);return mv;
+}
+let figs=[],dying=[],fid=0;
+function makeTele(e){
+  const d=new T.Mesh(geo('tele',()=>new T.CircleGeometry(1,32)),new T.MeshBasicMaterial({color:0xff3a22,transparent:true,opacity:.3,depthWrite:false}));
+  d.rotation.x=-Math.PI/2;d.position.y=1.5;d.visible=false;scene.add(d);
+  const i=new T.Mesh(geo('tele',()=>new T.CircleGeometry(1,32)),new T.MeshBasicMaterial({color:0xffb040,transparent:true,opacity:.35,depthWrite:false}));
+  i.rotation.x=-Math.PI/2;i.position.y=1.7;i.visible=false;scene.add(i);
+  const l=new T.Mesh(BOX(1,1,1),new T.MeshBasicMaterial({color:0xff3a22,transparent:true,opacity:.3,depthWrite:false}));l.visible=false;scene.add(l);
+  return{d,i,l};
+}
+function killFig(f,ent){
+  if(f.line){scene.remove(f.line);f.line=null}
+  if(f.tele){scene.remove(f.tele.d,f.tele.i,f.tele.l);f.tele=null}
+  f.dying=0.001;f.vx=(ent?.kx||0)*0.5;f.vz=(ent?.ky||0)*0.5;f.dir=Math.random()<.5?1:-1;dying.push(f);
+}
+function clearField(){
+  removeAllFigs();
+  for(const L of [dropMs,projMs,fireSprites,markMs,blazeMs])if(L)L.forEach(m=>{if(m._o){scene.remove(m._o);m._o=null}});
+  dropMs=[];projMs=[];fireSprites=[];markMs=[];blazeMs=[];
+  (waves||[]).forEach(w=>{if(w.m)scene.remove(w.m);if(w.d)scene.remove(w.d)});waves=[];
+  if(pf){scene.remove(pf.root);pf=null}
+  if(slashMesh)slashMesh.visible=false;
+  for(const L of [enemies,allies])if(L)L.forEach(e=>{e._f=null});
+}
+function wipeBattle(){clearField();blazes=[];enemies=[];allies=[];projectiles=[];parrows=[];drops=[];fires=[];marks=[];fx=[];texts=[];bossE=null}
+function removeAllFigs(){
+  [...figs.map(x=>x.f),...dying].forEach(f=>{scene.remove(f.root);if(f.line)scene.remove(f.line);if(f.tele)scene.remove(f.tele.d,f.tele.i,f.tele.l)});
+  figs=[];dying=[];
+}
+function makeEngine(ent){
+  const kind=ent.eng===true?ent.type:(ent.eng==='cat'?'catapult':ent.eng),col=ent.eng===true?S.ecol:S.acol;
+  const root=new T.Group(),body=new T.Group();root.add(body);
+  const wood=mat(0x6b4a2a),dk=mat(0x3a2a1a),iron=mat(0x8a8f96),cm=mat(col);
+  const fig={root,body,px:ent.x,pz:ent.y,a:ent.face||0,an:0,hl:[],engine:kind};
+  const wheel=(x,z,r=7)=>body.add(M(geo('wh'+r,()=>{const c=new T.CylinderGeometry(r,r,4,10);c.rotateX(Math.PI/2);return c}),dk,x,r,z));
+  if(kind==='ram'){
+    wheel(-24,16);wheel(24,16);wheel(-24,-16);wheel(24,-16);body.add(M(BOX(78,5,30),wood,0,14,0));
+    const l=M(BOX(78,3,40),mat(0x7a5a38),0,36,9);l.rotation.x=0.5;body.add(l);const r2=M(BOX(78,3,40),mat(0x7a5a38),0,36,-9);r2.rotation.x=-0.5;body.add(r2);
+    [-34,0,34].forEach(x=>{body.add(M(BOX(3,22,3),wood,x,24,14));body.add(M(BOX(3,22,3),wood,x,24,-14))});
+    const log=new T.Group();log.add(M(geo('log',()=>{const c=new T.CylinderGeometry(5,5,96,8);c.rotateZ(Math.PI/2);return c}),mat(0x5a3d22)));log.add(M(CONE(6,12,8),iron,52,0,0).rotateZ(-Math.PI/2));log.position.set(8,20,0);body.add(log);fig.log=log;
+    body.add(M(BOX(12,10,2),cm,-10,44,0));
+  }else if(kind==='catapult'){
+    wheel(-14,18,8);wheel(14,18,8);wheel(-14,-18,8);wheel(14,-18,8);body.add(M(BOX(54,6,36),wood,0,16,0));
+    [-14,14].forEach(x=>{body.add(M(BOX(4,34,4),wood,x,34,12));body.add(M(BOX(4,34,4),wood,x,34,-12))});
+    const arm=new T.Group();arm.position.set(0,44,0);arm.add(M(BOX(64,4,5),wood,-20,0,0));arm.add(M(BOX(14,8,14),mat(0x5a3d22),-48,2,0));arm.add(M(SPH(5,6),mat(0x777777),-48,8,0));body.add(arm);fig.arm=arm;
+    body.add(M(BOX(10,12,2),cm,0,52,16));
+  }else if(kind==='ballista'){
+    body.add(M(BOX(22,8,20),wood,0,6,0));body.add(M(BOX(46,4,5),wood,8,14,0));body.add(M(BOX(3,3,48),wood,26,15,0));body.add(M(BOX(3,3,36),iron,12,15,0));
+    body.add(M(BOX(30,2,2),iron,12,17,0));body.add(M(CONE(2.5,7,5),iron,29,17,0).rotateZ(-Math.PI/2));body.add(M(BOX(8,8,2),cm,-6,22,8));
+  }else{
+    body.add(M(BOX(36,5,36),dk,0,2,0));body.add(M(BOX(22,4,5),wood,4,10,0));body.add(M(BOX(3,3,30),wood,16,11,0));body.add(M(BOX(2,10,2),wood,-12,10,12));body.add(M(BOX(2,10,2),wood,-12,10,-12));body.add(M(BOX(10,10,2),cm,-10,18,14));
+  }
+  root.scale.setScalar(kind==='ram'?1.1:1);
+  if(kind!=='tower'&&kind!=='ballista'){const sh=new T.Mesh(geo('shp',()=>new T.CircleGeometry(1,16)),shadowMat);sh.rotation.x=-Math.PI/2;sh.position.y=0.6;sh.scale.setScalar(kind==='ram'?44:30);root.add(sh)}
+  return fig;
+}
+function updateEngine(f,ent,dt){
+  f.root.position.set(ent.x,ent.h||0,ent.y);
+  f.a+=angDiff(ent.face||0,f.a)*Math.min(1,dt*8);f.root.rotation.y=-f.a;
+  if(f.arm){const an=ent.an>0?ent.an:0;f.arm.rotation.z=an>0?(0.9-2.2*Math.min(1,(0.5-an)*3.5)):0.9}
+  if(f.log)f.log.position.x=8+(ent.an>0?Math.sin((1-ent.an/0.4)*Math.PI)*14:0);
+  if(ent.aimT>0){
+    if(!f.line){f.line=new T.Mesh(BOX(1,1,1),new T.MeshBasicMaterial({color:0xff3a22,transparent:true,opacity:.35,depthWrite:false}));scene.add(f.line)}
+    const a=ent.aimA,L=780;f.line.visible=true;f.line.scale.set(L,1.5,5);f.line.position.set(ent.x+Math.cos(a)*L/2,(ent.h||0)+10,ent.y+Math.sin(a)*L/2);f.line.rotation.y=-a;
+  }else if(f.line)f.line.visible=false;
+}
+function getFig(ent,optsFn){
+  if(!ent._f){ent._f=ent.eng?makeEngine(ent):makeFigure(optsFn(ent));ent._f.px=ent.x;ent._f.pz=ent.y;ent._f.a=ent.face||0;scene.add(ent._f.root);figs.push({ent,f:ent._f})}
+  ent._fid=fid;return ent._f;
+}
+
+// ---- world ----
+let cityDoor=null,markMs=[],riverM=null,worldG=null,fireSprites=[],slashMesh=null,partPts=null,pf=null,dropMs=[],projMs=[],skyCol=new T.Color(),skyTarget=new T.Color();
+const SKY=[0xd6c68e,0xa59e92,0xe8a878];
+function rng(seed){let s=seed;return()=>((s=(s*16807)%2147483647)-1)/2147483646}
+function updateRiverMesh(){
+  const R=S.ter&&S.ter.rv;if(!R||!R._m)return;const pos=R._m.geometry.attributes.position.array,N=R._N,H=S.world[1],hw=riverW(R)/2;
+  for(let i=0;i<=N;i++){const z=-200+(H+400)*i/N,x=riverX(R,z);pos.set([x-hw,1.0,z,x+hw,1.0,z],i*6)}
+  R._m.geometry.attributes.position.needsUpdate=true;
+  R._m.material.color.setHex(R.fl>0.3?0x4a86a8:0x2f7fb8);
+}
+function buildTerrain(g,rnd){
+  const T_=S.ter;if(!T_)return;
+  const rock=mat(0x7a7468),rock2=mat(0x625c52),snow=mat(0xeeeeee),trunk=mat(0x5a3d22),l1=mat(0x2f6a35),l2=mat(0x3a7a3a);
+  T_.mt.forEach(m=>{const h=m.r*(1.15+rnd()*0.5),c=new T.Group();c.position.set(m.x,0,m.y);
+    c.add(M(CONE(m.r*1.3,h,7),rock,0,h/2,0));c.add(M(CONE(m.r*0.8,h*0.7,6),rock2,m.r*0.4,h*0.35,m.r*0.25));c.add(M(CONE(m.r*0.4,h*0.3,6),snow,0,h*0.85,0));g.add(c)});
+  const ashM=new T.MeshBasicMaterial({color:0x2a2018,transparent:true,opacity:0.7,depthWrite:false});
+  T_.fo.forEach(f=>{
+    const gr=new T.Group();f._g=gr;
+    const n=Math.max(6,Math.round(f.r/11));
+    for(let i=0;i<n;i++){const a=rnd()*6.28,d=Math.sqrt(rnd())*f.r*0.95,s=0.9+rnd()*0.8,t=new T.Group();t.position.set(f.x+Math.cos(a)*d,0,f.y+Math.sin(a)*d);t.scale.setScalar(s);
+      t.add(M(CYL(2.5,3.2,22,5),trunk,0,11,0));t.add(M(CONE(16,38,7),l1,0,36,0));t.add(M(CONE(11,28,7),l2,0,56,0));gr.add(t)}
+    g.add(gr);
+    const ash=new T.Mesh(new T.CircleGeometry(f.r,24),ashM);ash.rotation.x=-Math.PI/2;ash.position.set(f.x,0.8,f.y);ash.visible=false;g.add(ash);f._ash=ash;
+  });
+  const R=T_.rv;if(R){
+    const N=56,geo=new T.BufferGeometry(),pos=new Float32Array((N+1)*6),idx=[],nor=[];
+    for(let i=0;i<=N;i++){nor.push(0,1,0,0,1,0)}
+    for(let i=0;i<N;i++){const a=i*2;idx.push(a,a+1,a+2,a+1,a+3,a+2)}
+    geo.setAttribute('position',new T.BufferAttribute(pos,3));geo.setAttribute('normal',new T.Float32BufferAttribute(nor,3));geo.setIndex(idx);
+    const wm=new T.Mesh(geo,new T.MeshBasicMaterial({color:0x2f7fb8,transparent:true,opacity:0.9,side:T.DoubleSide,depthWrite:false}));wm.frustumCulled=false;wm.renderOrder=1;g.add(wm);R._m=wm;R._N=N;R._bm=[];
+    R.br.forEach(y=>{const b=M(BOX(R.w*1.4,3,R.bh*2),mat(0x7a5a38),riverX(R,y),2.2,y);g.add(b);R._bm.push(b)});
+    updateRiverMesh();
+  }
+}
+function terrainRender(){
+  const T_=S.ter;if(!T_)return;const R=T_.rv;
+  if(R){if(R.fs!=='idle'||R._last!==R.fl){updateRiverMesh();R._last=R.fl}R._bm.forEach(b=>b.visible=R.fl<0.5)}
+  T_.fo.forEach(f=>{if(f.st===2&&f._g&&f._g.visible){f._g.visible=false;f._ash.visible=true}});
+  for(const b of blazes){
+    if(!b._o){const g=new T.Group(),n=Math.max(3,Math.round(b.r/24));b._sp=[];
+      const d=new T.Mesh(geo('tele',()=>new T.CircleGeometry(1,32)),new T.MeshBasicMaterial({color:0x401008,transparent:true,opacity:0.4,depthWrite:false}));d.rotation.x=-Math.PI/2;d.position.y=1.2;d.scale.setScalar(b.r);g.add(d);
+      for(let i=0;i<n;i++){const sp=new T.Sprite(blazeSM);const a=Math.random()*6.28,r=Math.sqrt(Math.random())*b.r*0.9;sp.position.set(Math.cos(a)*r,26,Math.sin(a)*r);sp._b=60+Math.random()*50;sp._p=Math.random()*6.28;g.add(sp);b._sp.push(sp)}
+      g.position.set(b.x,0,b.y);scene.add(g);b._o=g;blazeMs.push(b)}
+    const k=Math.min(1,b.t/1.5);b._sp.forEach(sp=>{const f=(0.8+0.3*Math.sin(time*9+sp._p))*k;sp.scale.set(sp._b*f,sp._b*f*1.3,1)});b._fid=fid;
+  }
+  for(let i=blazeMs.length-1;i>=0;i--){const b=blazeMs[i];if(b._fid!==fid){scene.remove(b._o);b._o=null;blazeMs.splice(i,1)}}
+}
+function buildWorld(){
+  if(worldG)scene.remove(worldG);
+  clearField();
+  pf=null;camPos.set(P.x,380,P.y+330);
+  const g=worldG=new T.Group();scene.add(g);
+  const WW=S.world[0],WH=S.world[1],st=G.stage,rnd=rng(77+st*13);
+  skyCol.set(S.sky||SKY[st]);scene.background=skyCol.clone();scene.fog=new T.Fog(skyCol.clone(),700,2600);
+  hemi.intensity=0.95;sun.color.set(st===2?0xffd2a0:0xfff0d0);sun.intensity=0.9;
+  const waterX=S.water?WW*0.42:WW+3000;
+  // ground
+  const gx0=-2200,gx1=Math.min(waterX,WW+2200),gw=gx1-gx0;
+  const gt=noiseTex(S.bg,0.18,[gw/260,(WH+4400)/260]);
+  const ground=new T.Mesh(new T.PlaneGeometry(gw,WH+4400),new T.MeshLambertMaterial({map:gt}));
+  ground.rotation.x=-Math.PI/2;ground.position.set(gx0+gw/2,0,WH/2);ground.receiveShadow=true;g.add(ground);
+  if(S.water){
+    const wt=noiseTex('#2c6a94',0.12,[40,30]);
+    const wat=new T.Mesh(new T.PlaneGeometry(WW*0.58+4000,WH+4400),new T.MeshLambertMaterial({map:wt}));
+    wat.rotation.x=-Math.PI/2;wat.position.set(waterX+(WW*0.58+4000)/2,-7,WH/2);g.add(wat);S._water=wt;
+    const dw=WW*0.58+80,dt2=noiseTex('#7a5a38',0.28,[dw/120,(WH+120)/120]);
+    const deck=new T.Mesh(new T.BoxGeometry(dw,8,WH+120),new T.MeshLambertMaterial({map:dt2}));
+    deck.position.set(waterX-30+dw/2,-3.6,WH/2);deck.receiveShadow=true;g.add(deck);
+    // railings
+    const rp=[];for(let z=-50;z<=WH+60;z+=40){rp.push([WW+40,z]);}for(let x=waterX+40;x<=WW+40;x+=60){rp.push([x,-55]);rp.push([x,WH+60])}
+    rp.forEach(([x,z])=>{g.add(M(CYL(1.6,1.8,18,5),mat(0x4a3220),x,9,z))});
+    // distant ships
+    for(let i=0;i<14;i++){const sx=waterX+rnd()*(WW*0.58+1500),sz=rnd()<.5?-300-rnd()*500:WH+300+rnd()*500;
+      const sh=new T.Group();sh.add(M(BOX(120,16,34),mat(0x4a3220),0,0,0));sh.add(M(CYL(2,2,90,5),mat(0x3a2a1a),0,50,0));sh.add(M(BOX(2,60,56),mat(0xe8e0c8),0,56,0));sh.position.set(sx,-2,sz);g.add(sh)}
+  }
+  // roads + paths
+  const rtex=noiseTex(S.road,0.22,[(S.water?waterX:WW)/90,1.3]);
+  const road=new T.Mesh(new T.PlaneGeometry(S.water?waterX:WW,110),new T.MeshLambertMaterial({map:rtex}));
+  road.rotation.x=-Math.PI/2;road.position.set((S.water?waterX:WW)/2,0.35,WH/2);road.receiveShadow=true;g.add(road);
+  const ptex=noiseTex(S.road,0.22,[1,1]);
+  S.camps.forEach(c=>{if(S.water&&c.x>waterX)return;const len=Math.abs(c.y-WH/2);const p=new T.Mesh(new T.PlaneGeometry(56,len),new T.MeshLambertMaterial({map:ptex}));
+    p.rotation.x=-Math.PI/2;p.position.set(c.x+(c.y<WH/2?0:0),0.34,(c.y+WH/2)/2);g.add(p)});
+  buildTerrain(g,rnd);
+  // trees
+  const TN=S.dense?1200:800,trunk=new T.InstancedMesh(CYL(2.5,3.2,22,5),mat(0x5a3d22),TN),leaf1=new T.InstancedMesh(CONE(15,34,7),mat(S.tc1||(st===1?0x4a5a35:st===2?0x365a38:0x587a35)),TN),leaf2=new T.InstancedMesh(CONE(11,28,7),mat(S.tc2||(st===1?0x56673c:0x3f6a3c)),TN);
+  const dummy=new T.Object3D();let ti=0;
+  const avoid=[...(S.city?[[S.city.cx,S.city.cy,S.city.half+120]]:[]),[160,WH/2,260],...S.camps.map(c=>[c.x,c.y,190]),[S.boss.x,S.boss.y,320]];
+  for(let k=0;k<5000&&ti<TN;k++){
+    const x=-900+rnd()*(WW+1800),z=-900+rnd()*(WH+1800);
+    if(x>waterX-60)continue;
+    if(Math.abs(z-WH/2)<85&&x>0&&x<waterX)continue;
+    const inside=x>0&&x<WW&&z>0&&z<WH;
+    if(inside&&rnd()<(S.dense?0.62:0.84))continue;
+    if(avoid.some(([ax,az,ar])=>Math.hypot(x-ax,z-az)<ar))continue;
+    if(S.ter&&terBlocked(x,z))continue;
+    if(inside&&S.camps.some(c=>Math.abs(x-c.x)<50&&z>Math.min(c.y,WH/2)&&z<Math.max(c.y,WH/2)))continue;
+    const sc=0.8+rnd()*1.2;
+    dummy.position.set(x,11*sc,z);dummy.scale.setScalar(sc);dummy.rotation.y=rnd()*6;dummy.updateMatrix();trunk.setMatrixAt(ti,dummy.matrix);
+    dummy.position.set(x,(22+12)*sc,z);dummy.updateMatrix();leaf1.setMatrixAt(ti,dummy.matrix);
+    dummy.position.set(x,(22+34)*sc,z);dummy.updateMatrix();leaf2.setMatrixAt(ti,dummy.matrix);ti++;
+  }
+  trunk.count=leaf1.count=leaf2.count=ti;g.add(trunk,leaf1,leaf2);
+  // mountains
+  const mmat=new T.MeshLambertMaterial({color:S.mc||(st===1?0x7a746a:st===2?0x56705a:0x8a8a62),flatShading:true});
+  for(let i=0,NM=Math.round(WW/75);i<NM;i++){
+    const north=i%2===0,x=-600+rnd()*(WW+1200),h=220+rnd()*380,r=170+rnd()*240;
+    if(S.water&&x>waterX&&rnd()<.6)continue;
+    const z=north?-420-rnd()*500:WH+420+rnd()*500;
+    g.add(M(new T.ConeGeometry(r,h,6+Math.floor(rnd()*3)),mmat,x,h/2-8,z));
+  }
+  for(let i=0;i<10;i++){const h=240+rnd()*300,r=200+rnd()*200;g.add(M(new T.ConeGeometry(r,h,7),mmat,-520-rnd()*300,h/2-8,rnd()*WH));
+    if(!S.water)g.add(M(new T.ConeGeometry(r,h,7),mmat,WW+520+rnd()*300,h/2-8,rnd()*WH))}
+  // camps
+  camps.forEach(c=>{
+    const cg=new T.Group();cg.position.set(c.x,0,c.y);g.add(cg);
+    const toward=c.y<WH/2?1:-1;
+    if(S.water){
+      const dk=M(BOX(230,1.2,150),mat(0x4e3a24),0,0.9,0);dk.receiveShadow=true;cg.add(dk);
+      for(let x=-110;x<=110;x+=22){cg.add(M(CYL(1.5,1.6,16,5),mat(0x3a2818),x,8,-72));cg.add(M(CYL(1.5,1.6,16,5),mat(0x3a2818),x,8,72))}
+      cg.add(M(BOX(230,2,2),mat(0x3a2818),0,16,-72));cg.add(M(BOX(230,2,2),mat(0x3a2818),0,16,72));
+      cg.add(M(CYL(3.5,4,120,6),mat(0x3a2a1a),-30,60,0));const sail=M(BOX(1.5,70,76),mat(0xe8e0c8),-30,78,0);cg.add(sail);
+      for(let i=0;i<6;i++)cg.add(M(BOX(14,14,14),mat(0x6b4a2a),rnd()*160-60,8,rnd()*100-50));
+      for(let i=0;i<4;i++){cg.add(M(BOX(12,12,12),mat(0x7a5a38),rnd()*160-40,7,rnd()*100-50))}
+    }else{
+      const post=mat(0x6b4a2a);
+      const pr=(x,z)=>{cg.add(M(CYL(2.6,3,30,5),post,x,15,z));cg.add(M(CONE(2.8,7,5),post,x,33,z))};
+      for(let k=-95;k<=95;k+=14){pr(k,-95);if(!(Math.abs(k)<26))pr(k,95);pr(-95,k);pr(95,k)}
+      // gate on side facing road
+      cg.add(M(BOX(8,46,8),mat(0x4a3220),-30,23,95*toward));cg.add(M(BOX(8,46,8),mat(0x4a3220),30,23,95*toward));cg.add(M(BOX(76,8,9),mat(0x4a3220),0,44,95*toward));
+      cg.children.forEach(()=>{});
+      [[-95,-95],[95,-95],[-95,95],[95,95]].forEach(([x,z],i)=>{ if(i%2)return;
+        const tw=new T.Group();tw.position.set(x,0,z);[[-7,-7],[7,-7],[-7,7],[7,7]].forEach(([a,b])=>tw.add(M(CYL(1.8,2.2,56,5),post,a,28,b)));
+        tw.add(M(BOX(22,3,22),post,0,56,0));tw.add(M(CONE(18,16,4),mat(0x5a2a22),0,66,0).rotateY(Math.PI/4));cg.add(tw)});
+      const tentCols=[0xb09a6a,0xa88a5a,0xc0aa7a];
+      [[-45,-35],[40,-45],[-50,40],[45,35]].forEach(([x,z],i)=>{const t=M(CONE(26,24,4),mat(tentCols[i%3]),x,12,z);t.rotation.y=Math.PI/4+rnd()*.3;cg.add(t)});
+      for(let i=0;i<4;i++)cg.add(M(BOX(10,10,10),mat(0x6b4a2a),rnd()*80-40,5,rnd()*60-30));
+    }
+    const fl=mkFlag(c.name[0],c.col,S.water?125:95);fl.position.set(S.water?-30:0,S.water?0:0,0);cg.add(fl);c._flag=fl.userData.flag;c._fcol=c.col;
+  });
+  // enemy main camp
+  const b=S.boss,bg=new T.Group();bg.position.set(b.x,0,b.y);g.add(bg);
+  if(S.water){
+    const dk=M(BOX(420,1.4,360),mat(0x3e2c1c),0,1,0);bg.add(dk);
+    for(let x=-200;x<=200;x+=24){bg.add(M(CYL(1.5,1.7,18,5),mat(0x3a2818),x,9,-178));bg.add(M(CYL(1.5,1.7,18,5),mat(0x3a2818),x,9,178))}
+    [-110,40,150].forEach(x=>{bg.add(M(CYL(4,5,170,6),mat(0x3a2a1a),x,85,0));bg.add(M(BOX(1.6,100,100),mat(0xe8e0c8),x,110,0))});
+    bg.add(M(BOX(80,30,60),mat(0x6a2a22),90,15,70));bg.add(M(CONE(60,28,4),mat(0x2a2a40),90,44,70).rotateY(Math.PI/4));
+  }else{
+    const post=mat(0x4a3220);
+    for(let k=-190;k<=190;k+=18){bg.add(M(CYL(3.2,3.6,40,5),post,k,20,-190));bg.add(M(CYL(3.2,3.6,40,5),post,k,20,190));if(Math.abs(k)>=44)bg.add(M(CYL(3.2,3.6,40,5),post,-190,20,k));bg.add(M(CYL(3.2,3.6,40,5),post,190,20,k))}
+    // gate towers on west side
+    [-48,48].forEach(z=>{const t=new T.Group();t.position.set(-190,0,z);t.add(M(BOX(40,86,40),mat(0x7a7468),0,43,0));t.add(M(CONE(34,26,4),mat(0x4a2a22),0,99,0).rotateY(Math.PI/4));bg.add(t)});
+    bg.add(M(BOX(46,12,110),mat(0x6a6458),-190,88,0));
+    const tcol=st===0?0xc9a24a:0x7a2a22;
+    [[40,-60],[40,60],[-60,-110],[-60,110],[110,0]].forEach(([x,z],i)=>{const sc=i===4?1.5:1,t=M(CONE(46*sc,40*sc,4),mat(i===4?0xa02820:tcol),x,20*sc,z);t.rotation.y=Math.PI/4;bg.add(t)});
+  }
+  const bf=mkFlag(b.name[0],S.water?'#25358a':'#8a1a14',150,40,60);bg.add(bf);S.boss._flag=bf.userData.flag;if(S.siege)bg.visible=false;
+  // our base
+  const og=new T.Group();og.position.set(150,0,WH/2);g.add(og);
+  {const dr=new T.Group();dr.position.set(70,0,0);dr.add(M(BOX(46,6,30),mat(0x4a3220),0,3,0));
+   dr.add(M(CYL(18,18,26,16),mat(0xa02820),0,19,0));dr.add(M(CYL(18.6,18.6,3,16),mat(0xe8c45a),0,9,0));dr.add(M(CYL(18.6,18.6,3,16),mat(0xe8c45a),0,29,0));dr.add(M(CYL(15,15,1,16),mat(0xe6d2a0),0,32.5,0));
+   dr.add(M(BOX(2,2,22),mat(0x3a2a1a),8,36,-6).rotateY(.5));dr.add(M(BOX(2,2,22),mat(0x3a2a1a),-8,36,8).rotateY(-.6));
+   og.add(dr)}
+  [[-30,-80],[30,70],[-60,20],[50,-20]].forEach(([x,z],i)=>{const t=M(CONE(30,26,4),mat(0x4a74a8),x,13,z);t.rotation.y=Math.PI/4;og.add(t)});
+  const of=mkFlag('我','#14406a',110,30,44);of.position.set(-30,0,-130);og.add(of);const of2=mkFlag('我','#14406a',110,30,44);of2.position.set(-30,0,130);og.add(of2);
+  // stage 2 gate arch on road at 虎牢关
+  if(st===1&&!S.city){const c=S.camps[2];const ga=new T.Group();ga.position.set(c.x-150,0,WH/2);g.add(ga);
+    [-95,95].forEach(z=>{ga.add(M(BOX(54,130,54),mat(0x7a7468),0,65,z));ga.add(M(CONE(46,34,4),mat(0x4a2a22),0,147,z).rotateY(Math.PI/4))});
+    ga.add(M(BOX(60,26,240),mat(0x6a6458),0,128,0));
+    for(let z=-300;z<=300;z+=46){if(Math.abs(z)<130)continue;ga.add(M(BOX(40,70,38),mat(0x80796c),0,35,z+(z>0?0:0)))}
+  }
+  // ---- walled city (siege target or defended city) ----
+  cityDoor=null;
+  if(S.city){
+    const c=S.city,f=c.face,cg=new T.Group();cg.position.set(c.cx,0,c.cy);g.add(cg);
+    const stone=mat(0x8a8478),dark=mat(0x6a6458),roof=mat(S.defend?0x2a4a7a:0x7a2a22),half=c.half,th=c.th,gap=c.gap,wh=56;
+    const corner=[[-1,-1],[1,-1],[-1,1],[1,1]];
+    cg.add(M(BOX(2*half+th,wh,th),stone,0,wh/2,-half));cg.add(M(BOX(2*half+th,wh,th),stone,0,wh/2,half));cg.add(M(BOX(th,wh,2*half+th),stone,-f*half,wh/2,0));
+    const seg=half-gap+th/2;
+    cg.add(M(BOX(th,wh,seg),stone,f*half,wh/2,-(gap+seg/2)));cg.add(M(BOX(th,wh,seg),stone,f*half,wh/2,gap+seg/2));
+    cg.add(M(BOX(th+10,20,2*gap+16),dark,f*half,wh+8,0));
+    for(let x=-half+10;x<half;x+=24)[-half,half].forEach(z=>cg.add(M(BOX(12,9,th),stone,x,wh+4.5,z)));
+    for(let z=-half+10;z<half;z+=24){cg.add(M(BOX(th,9,12),stone,-f*half,wh+4.5,z));if(Math.abs(z)>gap+14)cg.add(M(BOX(th,9,12),stone,f*half,wh+4.5,z))}
+    corner.forEach(([a,b])=>{const t=new T.Group();t.position.set(a*half,0,b*half);t.add(M(BOX(50,86,50),dark,0,43,0));t.add(M(BOX(58,6,58),stone,0,89,0));
+      for(const [dx,dz] of [[-24,-24],[24,-24],[-24,24],[24,24]])t.add(M(BOX(10,8,10),stone,dx,96,dz));cg.add(t)});
+    [-1,1].forEach(z=>{const t=new T.Group();t.position.set(f*half,0,z*(gap+20));t.add(M(BOX(40,92,34),dark,0,46,0));t.add(M(CONE(34,28,4),roof,0,106,0).rotateY(Math.PI/4));cg.add(t)});
+    const dm=new T.MeshLambertMaterial({color:0x5a3a20});cityDoor=M(BOX(8,44,2*gap),dm,f*half,22,0);cityDoor.userData.mat=dm;cg.add(cityDoor);
+    for(let i=0;i<5;i++)for(let j=0;j<5;j++){
+      const hx=-half+70+i*((2*half-140)/4)+rnd()*16-8,hz=-half+70+j*((2*half-140)/4)+rnd()*16-8;
+      if(Math.abs(hz)<64||Math.hypot(hx+f*70,hz)<80)continue;
+      cg.add(M(BOX(46,24,38),mat(0xc9b88a),hx,12,hz));cg.add(M(CONE(36,18,4),roof,hx,33,hz).rotateY(Math.PI/4));
+    }
+    cg.add(M(BOX(84,46,72),mat(0xb8a878),-f*70,23,0));cg.add(M(CONE(66,34,4),roof,-f*70,63,0).rotateY(Math.PI/4));
+    const cf=mkFlag(S.cityName[0],S.defend?'#14406a':'#7a1a14',120,36,54);cf.position.set(-f*70,52,0);cg.add(cf);
+  }
+  // overlays: slash mesh, particles
+  const N=32,sg=new T.BufferGeometry();sg.setAttribute('position',new T.BufferAttribute(new Float32Array((N+1)*2*3),3));
+  const idx=[];for(let i=0;i<N;i++){const a=i*2;idx.push(a,a+1,a+2,a+1,a+3,a+2)}sg.setIndex(idx);
+  slashMesh=new T.Mesh(sg,new T.MeshBasicMaterial({color:0xffffff,transparent:true,opacity:.5,side:T.DoubleSide,depthWrite:false,blending:T.AdditiveBlending}));
+  slashMesh.frustumCulled=false;slashMesh.visible=false;scene.add(slashMesh);g.userData.slash=slashMesh;g.add(slashMesh);
+  const PN=900,pg=new T.BufferGeometry();pg.setAttribute('position',new T.BufferAttribute(new Float32Array(PN*3),3));pg.setAttribute('color',new T.BufferAttribute(new Float32Array(PN*3),3));
+  partPts=new T.Points(pg,new T.PointsMaterial({size:7,vertexColors:true,transparent:true,opacity:.95,depthWrite:false}));partPts.frustumCulled=false;g.add(partPts);partPts.userData.N=PN;
+}
+const colCache={};
+function pcol(s){return colCache[s]||(colCache[s]=new T.Color(s))}
+
+function updateSlash(){
+  if(!slashMesh)return;
+  if(P.dead||P.swing<=0||P.swingKind===3){slashMesh.visible=false;return}
+  const k=1-P.swing/0.22,full=P.swingArc>=Math.PI*2-0.01,A=full?Math.PI*2:P.swingArc,dir=P.swingDir||1;
+  const sweep=Math.min(1,k*2.4+0.15),N=32,pos=slashMesh.geometry.attributes.position,R=P.swingRange;
+  const a0=full?P.face:P.face-dir*A/2;
+  for(let i=0;i<=N;i++){
+    const a=a0+dir*A*sweep*(i/N);
+    const tail=Math.max(0,1-(i/N));// trail thinner toward the start
+    const ri=R*(0.55+0.3*tail*(1-k)),ro=R;
+    pos.setXYZ(i*2,P.x+Math.cos(a)*ri,16,P.y+Math.sin(a)*ri);
+    pos.setXYZ(i*2+1,P.x+Math.cos(a)*ro,16,P.y+Math.sin(a)*ro);
+  }
+  pos.needsUpdate=true;slashMesh.visible=true;
+  slashMesh.material.opacity=0.65*(1-k*k);
+  slashMesh.material.color.set(P.swingKind===2?0x8ccaff:P.swingKind===1?0xffe0a0:0xffffff);
+}
+
+function render3D(dt){
+  const WW=S.world[0],WH=S.world[1];fid++;
+  // --- player figure ---
+  if(pf&&!P.dead&&(pf.mounted!==P.mounted||pf.wk!==P.weapon)){scene.remove(pf.root);pf=null}
+  if(!pf){pf=makeFigure(heroOpts());pf.mounted=P.mounted;pf.wk=P.weapon;pf.px=P.x;pf.pz=P.y;pf.a=P.face;scene.add(pf.root);pf.isP=true}
+  if(P.dead){if(!pf.dying){killFig(pf,null);pf.isP=false}}
+  else{
+    const mv=updateFig(pf,P,dt,P.ult>0?P.face:P.face);
+    if(P.ult>0){pf.root.rotation.y=-P.face;pf.body.rotation.y=0;pf.armR.rotation.z=1.5;pf.armL.rotation.z=-1.3;pf.body.position.y=4+Math.sin(time*30)*1}
+    else if(P.swing>0&&P.swingKind===3){pf.armL.rotation.z=1.55;pf.armR.rotation.z=1.25;pf.body.position.x=-2}
+    else if(P.swing>0){
+      const k=1-P.swing/0.22,full=P.swingArc>=Math.PI*2-0.01;
+      if(full){pf.body.rotation.y=-k*Math.PI*2*(P.swingKind===1?1:3)}
+      else{const A=Math.min(P.swingArc,5.6),dir=P.swingDir||1;pf.body.rotation.y=dir*(A/2)*(1-2*Math.min(1,k*1.5))}
+      pf.armR.rotation.z=1.5;pf.armL.rotation.z=-0.6;pf.body.position.x=4;
+    }
+    else if(P.dodgeT>0||P.dash){pf.body.rotation.z=-0.55;pf.legL.rotation.z=0.9;pf.legR.rotation.z=-0.9}
+    pf.root.visible=!(P.inv>0&&Math.floor(time*20)%2&&P.ult<=0);
+  }
+  // --- enemies ---
+  for(const e of enemies){
+    const f=getFig(e,enemyOpts);
+    if(e.eng){updateEngine(f,e,dt);continue}
+    if(e._pc!==undefined&&e.atkCd>e._pc+0.2&&e.type!=='archer'&&e.type!=='xbow'){f.an=0.28;f.anT=0.28}
+    if((e.type==='archer'||e.type==='xbow')&&e._pc!==undefined&&e.atkCd>e._pc+0.5){f.an=0.35;f.anT=0.35}
+    e._pc=e.atkCd;
+    if(e._ps==='wind'&&e.state==='walk'){f.an=0.3;f.anT=0.3;f.slam=true}
+    e._ps=e.state;
+    updateFig(f,e,dt,e.face);
+    if(e.fixed)f.root.position.y=e.h||0;
+    if(e.type==='shield'){f.armL.rotation.z=1.15}
+    if(f.an>0){f.an-=dt;const k=1-f.an/f.anT;
+      if(f.slam){f.armR.rotation.z=3.0-1.9*Math.min(1,k*2);f.body.rotation.z=-0.35*Math.sin(k*3);if(f.an<=0)f.slam=false}
+      else if(e.type==='archer'||e.type==='xbow'){f.armL.rotation.z=1.55;f.armR.rotation.z=1.55-0.4*Math.sin(k*Math.PI)}
+      else thrust(f,k)}
+    if(e.state==='wind'){const k=1-e.w/e.w0;f.armR.rotation.z=0.9+2.1*k;f.body.rotation.z=0.25*k;f.body.position.y+=3*k}
+    if(e.state==='charge'){f.body.rotation.z=-0.5;f.armR.rotation.z=1.5}
+    if(e.state==='whirl'){f.body.rotation.y=time*20;f.armR.rotation.z=1.5}
+    if(e.state==='cast'){f.armR.rotation.z=3.1;f.armL.rotation.z=2.8;f.body.position.y+=2}
+    if(e.state==='leapw'){f.body.rotation.z=0.3;f.armR.rotation.z=2.6}
+    if(e.stun>0&&!e.big){f.body.rotation.z=0.5;f.armR.rotation.z=2.2;f.armL.rotation.z=1.4}
+    if(e.big&&!f.tele)f.tele=makeTele();
+    if(f.tele){const t=f.tele;
+      t.d.visible=t.i.visible=e.state==='wind';
+      if(e.state==='wind'){const k=1-e.w/e.w0;t.d.position.x=t.i.position.x=e.x;t.d.position.z=t.i.position.z=e.y;t.d.scale.setScalar(e.R);t.i.scale.setScalar(Math.max(1,e.R*k));t.d.material.opacity=0.18+0.25*k}
+      t.l.visible=e.state==='charge';
+      if(e.state==='charge'){const L=Math.hypot(e.cx,e.cy)*Math.max(0.1,e.ct);t.l.scale.set(L,2,e.r*2);const a=Math.atan2(e.cy,e.cx);t.l.position.set(e.x+Math.cos(a)*L/2,1.6,e.y+Math.sin(a)*L/2);t.l.rotation.y=-a}}
+  }
+  // --- allies ---
+  for(const a of allies){
+    const f=getFig(a,allyOpts);
+    if(a.eng){updateEngine(f,a,dt);continue}
+    if(a._pc!==undefined&&a.cd>a._pc+0.3){f.an=0.28;f.anT=0.28}a._pc=a.cd;
+    updateFig(f,a,dt,a.face);
+    if(a.strat&&a.cast>0){f.armR.rotation.z=3.0;f.armL.rotation.z=2.8;f.body.position.y+=2+Math.sin(time*20)}
+    if(a.buff>0&&Math.random()<0.15)fx.push({x:a.x+rand(-8,8),y:a.y+rand(-8,8),vx:0,vy:0,t:0.5,c:'#fc4',r:3});
+    if(f.an>0){f.an-=dt;thrust(f,1-f.an/f.anT)}
+  }
+  // retire figures of removed entities
+  for(let i=figs.length-1;i>=0;i--){const it=figs[i];if(it.ent._fid!==fid){killFig(it.f,it.ent);it.ent._f=null;figs.splice(i,1)}}
+  for(let i=dying.length-1;i>=0;i--){
+    const f=dying[i];f.dying+=dt;const k=Math.min(1,f.dying/0.4);
+    f.body.rotation.z=k*1.5;f.body.rotation.y=f.dir*k*0.4;f.body.position.y=-k*3;
+    f.root.position.x+=f.vx*dt;f.root.position.z+=f.vz*dt;f.vx*=Math.pow(0.01,dt);f.vz*=Math.pow(0.01,dt);
+    if(f.horse)f.horse.rotation.z=k*0.6;
+    if(f.dying>1.4){f.root.scale.multiplyScalar(0.9)}
+    if(f.dying>1.8){scene.remove(f.root);dying.splice(i,1)}
+  }
+  // cull far figures cheaply
+  for(const it of figs){const d=Math.abs(it.ent.x-P.x)+Math.abs(it.ent.y-P.y);it.f.root.visible=d<1500}
+  // --- drops ---
+  const keepD=new Set();
+  for(const d of drops){
+    if(!d._o){const g=new T.Group();
+      if(d.k==='meat'){g.add(M(SPH(6,8),mat(0xc0703a),0,0,0));g.add(M(CYL(1.2,1.2,12,5),mat(0xf0e8d0),0,3,0).rotateZ(1.2));g.add(M(SPH(2,6),mat(0xf0e8d0),6,2,0))}
+      else if(d.k==='gear'){const rc=RAR[d.item.r].x;g.add(M(BOX(10,10,10),new T.MeshBasicMaterial({color:rc}),0,0,0).rotateY(0.6));const s=new T.Sprite(new T.SpriteMaterial({map:fireTex,color:rc,blending:T.AdditiveBlending,depthWrite:false}));s.scale.set(46,46,1);g.add(s)}
+      else{g.add(M(SPH(5,8),new T.MeshBasicMaterial({color:0x6cf}),0,0,0));const s=new T.Sprite(new T.SpriteMaterial({map:fireTex,color:0x66ccff,blending:T.AdditiveBlending,depthWrite:false}));s.scale.set(28,28,1);g.add(s)}
+      scene.add(g);d._o=g;dropMs.push(d)}
+    d._o.position.set(d.x,10+Math.sin(time*4+d.x)*2.5,d.y);d._o.rotation.y=time*2;d._fid=fid;
+  }
+  for(let i=dropMs.length-1;i>=0;i--){const d=dropMs[i];if(d._fid!==fid){scene.remove(d._o);d._o=null;dropMs.splice(i,1)}}
+  // --- arrows ---
+  for(const p of projectiles.concat(parrows)){
+    if(!p._o){const g=new T.Group();
+      if(p.kind==='orb'){const oc=p.col||0xc08aff;g.add(M(SPH(Math.max(6,(p.hr||12)*0.7),8),new T.MeshBasicMaterial({color:oc})));const sp=new T.Sprite(new T.SpriteMaterial({map:fireTex,color:oc,blending:T.AdditiveBlending,depthWrite:false}));sp.scale.set(54,54,1);g.add(sp)}
+      else if(p.kind==='bolt'){g.add(M(geo('bolt',()=>{const c=new T.CylinderGeometry(1.6,1.6,44,5);c.rotateZ(Math.PI/2);return c}),mat(0x6a4a2a)));g.add(M(geo('bolth',()=>{const c=new T.ConeGeometry(3.4,12,5);c.rotateZ(-Math.PI/2);return c}),mat(0xcccccc),26,0,0))}
+      else{g.add(M(geo('arr',()=>{const c=new T.CylinderGeometry(0.7,0.7,22,4);c.rotateZ(Math.PI/2);return c}),mat(0x8a6a3a)));
+        g.add(M(geo('arrh',()=>{const c=new T.ConeGeometry(1.8,6,4);c.rotateZ(-Math.PI/2);return c}),mat(0xdddddd),12,0,0))}
+      scene.add(g);p._o=g;projMs.push(p)}
+    p._o.position.set(p.x,22,p.y);p._o.rotation.y=-Math.atan2(p.vy,p.vx);p._fid=fid;
+  }
+  for(let i=projMs.length-1;i>=0;i--){const p=projMs[i];if(p._fid!==fid){scene.remove(p._o);p._o=null;projMs.splice(i,1)}}
+  // --- fires ---
+  for(const f of fires){
+    if(!f._o){const g=new T.Group();const sp=new T.Sprite(new T.SpriteMaterial({map:fireTex,blending:T.AdditiveBlending,depthWrite:false,transparent:true}));g.add(sp);
+      const c1=M(CONE(f.r*0.35,f.r*0.9,6),new T.MeshBasicMaterial({color:0xff7a1a,transparent:true,opacity:.85}),0,f.r*0.45,0);const c2=M(CONE(f.r*0.2,f.r*1.2,6),new T.MeshBasicMaterial({color:0xffd24a,transparent:true,opacity:.9}),0,f.r*0.6,0);
+      g.add(c1,c2);g.userData={sp,c1,c2};scene.add(g);f._o=g;fireSprites.push(f)}
+    const u=f._o.userData,fl=0.8+0.25*Math.sin(time*17+f.x*0.1)+0.1*Math.sin(time*31+f.y);
+    f._o.position.set(f.x,0,f.y);u.sp.position.y=f.r*0.5;u.sp.scale.set(f.r*3.2*fl,f.r*3.2*fl,1);u.sp.material.opacity=Math.min(1,f.t);
+    u.c1.scale.set(fl,0.8+0.4*fl,fl);u.c2.scale.set(fl*0.9,0.7+0.6*fl,fl*0.9);u.c1.rotation.y=time*3;
+    f._fid=fid;
+  }
+  for(let i=fireSprites.length-1;i>=0;i--){const f=fireSprites[i];if(f._fid!==fid){scene.remove(f._o);f._o=null;fireSprites.splice(i,1)}}
+  // --- city gate state ---
+  if(cityDoor&&cityObj){
+    if(cityObj.hp<=0)cityDoor.visible=false;
+    else{cityDoor.visible=true;const k=cityObj.hp/cityObj.maxhp;cityDoor.userData.mat.color.setRGB(0.36,0.06+0.16*k,0.03+0.1*k);
+      if(k<0.5&&Math.random()<0.25)fx.push({x:cityObj.x+rand(-30,30),y:cityObj.y+rand(-30,30),vx:0,vy:0,t:0.8,c:'#f93',r:4})}
+  }
+  // --- telegraphed hazards (boulders, rain, leaps) ---
+  for(const m of marks){
+    if(!m._o){const g=new T.Group(),col=m.col||0xff4030;
+      const d=new T.Mesh(geo('tele',()=>new T.CircleGeometry(1,32)),new T.MeshBasicMaterial({color:col,transparent:true,opacity:.28,depthWrite:false}));d.rotation.x=-Math.PI/2;d.position.y=1.4;d.scale.setScalar(m.r);g.add(d);
+      const i=new T.Mesh(geo('tele',()=>new T.CircleGeometry(1,32)),new T.MeshBasicMaterial({color:0xffe0a0,transparent:true,opacity:.35,depthWrite:false}));i.rotation.x=-Math.PI/2;i.position.y=1.6;g.add(i);
+      if(m.rock){const r=M(SPH(13,8),mat(m.team==='ally'?0xaaaaaa:0x6a5a4a));g.add(r);g.userData.rock=r}
+      g.userData.d=d;g.userData.i=i;g.position.set(m.x,0,m.y);scene.add(g);m._o=g;markMs.push(m)}
+    const k=1-m.t/m.max;m._o.userData.i.scale.setScalar(Math.max(1,m.r*k));m._o.userData.d.material.opacity=0.18+0.25*k;
+    if(m._o.userData.rock)m._o.userData.rock.position.y=Math.max(8,320*(1-k)*(1-k));
+    m._fid=fid;
+  }
+  for(let i=markMs.length-1;i>=0;i--){const m=markMs[i];if(m._fid!==fid){scene.remove(m._o);m._o=null;markMs.splice(i,1)}}
+  terrainRender();
+  // --- drum shockwaves ---
+  for(let i=waves.length-1;i>=0;i--){
+    const w=waves[i];w.t+=dt;
+    if(!w.m){w.m=new T.Mesh(geo('ring',()=>new T.RingGeometry(0.94,1,64)),new T.MeshBasicMaterial({color:w.col,transparent:true,opacity:.8,side:T.DoubleSide,depthWrite:false,blending:T.AdditiveBlending}));
+      w.m.rotation.x=-Math.PI/2;w.m.position.set(w.x,4,w.y);scene.add(w.m);
+      if(w.drum){const d=new T.Group();d.add(M(CYL(10,10,14,14),mat(0xa02820),0,0,0));d.add(M(CYL(10.6,10.6,2,14),mat(0xe8c45a),0,-5,0));d.add(M(CYL(10.6,10.6,2,14),mat(0xe8c45a),0,5,0));d.position.set(w.x+Math.cos(P.face)*34,34,w.y+Math.sin(P.face)*34);scene.add(d);w.d=d}}
+    const k=Math.min(1,w.t/w.max);w.m.scale.setScalar(Math.max(1,w.R*Math.min(1,k*1.5)));w.m.material.opacity=0.85*(1-k);
+    if(w.d){const b=1+0.35*Math.abs(Math.sin(w.t*22))*(1-k);w.d.scale.setScalar(b*(1.3-0.3*k));w.d.position.x=P.x+Math.cos(P.face)*34;w.d.position.z=P.y+Math.sin(P.face)*34}
+    if(w.t>=w.max){scene.remove(w.m);if(w.d)scene.remove(w.d);waves.splice(i,1)}
+  }
+  // --- slash + particles ---
+  updateSlash();
+  {const pos=partPts.geometry.attributes.position,colA=partPts.geometry.attributes.color,N=partPts.userData.N;let n=0;
+    for(const f of fx){if(n>=N)break;if(f.h==null)f.h=rand(8,30);f.h+=14*dt;const c=pcol(f.c);
+      pos.setXYZ(n,f.x,f.h,f.y);const al=Math.min(1,f.t*3);colA.setXYZ(n,c.r*al,c.g*al,c.b*al);n++}
+    for(;n<Math.min(N,partPts.userData.last||0);n++){pos.setXYZ(n,0,-999,0)}
+    partPts.userData.last=fx.length;pos.needsUpdate=true;colA.needsUpdate=true;partPts.geometry.setDrawRange(0,Math.max(fx.length,0))}
+  // --- flags (captured camps) ---
+  camps.forEach(c=>{if(!c.alive&&c._fcol!==S.acol){c._fcol=S.acol;if(c._flag){c._flag.material.map=flagTex('我','#14406a');c._flag.material.needsUpdate=true}}});
+  if(S._water){S._water.offset.x+=dt*0.004;S._water.offset.y+=dt*0.002}
+  // --- sky / fire mood ---
+  if(S.fire&&fireOn){skyTarget.set(0x3a1810);skyCol.lerp(skyTarget,Math.min(1,dt*0.35));scene.background.copy(skyCol);scene.fog.color.copy(skyCol);
+    hemi.intensity+=(0.55-hemi.intensity)*Math.min(1,dt*0.5);sun.intensity+=(0.45-sun.intensity)*Math.min(1,dt*0.5)}
+  // --- camera ---
+  const zoom=camZoom,sx=shake>0?rand(-5,5)*shake*2:0,sz=shake>0?rand(-5,5)*shake*2:0;
+  const tx=P.x,tz=P.y;
+  camPos.x+=(tx-camPos.x)*Math.min(1,dt*7+0.001);
+  camPos.z+=(tz+330*zoom-camPos.z)*Math.min(1,dt*7+0.001);
+  camPos.y=380*zoom;
+  cam3.position.set(camPos.x+sx,camPos.y,camPos.z+sz);cam3.lookAt(camPos.x,12,camPos.z-330*zoom);
+  sun.position.set(P.x+260,620,P.y+220);sun.target.position.set(P.x,0,P.y);sun.target.updateMatrixWorld();
+  R3.render(scene,cam3);
+}
+
+function drawLabels(){
+  ctx.textAlign='center';
+  const lab=(name,x,z,h,col,hp,ally,w=34)=>{
+    const s=scr(x,h,z);if(!s.ok||s.x<-60||s.x>W+60||s.y<-60||s.y>H+60)return;
+    if(name){ctx.font='bold 15px serif';ctx.strokeStyle='#000';ctx.lineWidth=3.5;ctx.strokeText(name,s.x,s.y-6);ctx.fillStyle=col;ctx.fillText(name,s.x,s.y-6)}
+    if(hp!=null){ctx.fillStyle='rgba(0,0,0,.65)';ctx.fillRect(s.x-w/2-1,s.y-1,w+2,6);ctx.fillStyle=ally?'#4c6':'#e33';ctx.fillRect(s.x-w/2,s.y,w*Math.max(0,hp),4)}
+  };
+  if(!P.dead)lab(P.h.name,P.x,P.y,92,'#ffe27a',null);
+  if(cityObj&&cityObj.hp>0)lab(cityObj.name,cityObj.x,cityObj.y,95,cityObj.ours?'#7cf':'#fc8',cityObj.hp/cityObj.maxhp,cityObj.ours,70);
+  for(const e of enemies){
+    if(Math.abs(e.x-P.x)>1300||Math.abs(e.y-P.y)>900)continue;
+    if(e.big)lab(e.name,e.x,e.y,e.type==='boss'?150:118,e.type==='boss'?'#ffb050':'#ffa0a0',e.hp/e.maxhp,false,e.type==='boss'?70:48);
+    else if(e.eng)lab(ENN[e.type],e.x,e.y,(e.h||0)+46,'#fb8',e.hp/e.maxhp,false,34);
+    else if(e.hp<e.maxhp)lab(null,e.x,e.y,56+(e.type==='cav'?14:0),'#fff',e.hp/e.maxhp,false,26);
+  }
+  for(const a of allies){if(Math.abs(a.x-P.x)>1300||Math.abs(a.y-P.y)>900)continue;
+    if(a.name)lab(a.name,a.x,a.y,100,'#9fe',a.hp/a.maxhp,true,44);else if(a.eng)lab(ENN[a.eng==='cat'?'catapult':a.eng],a.x,a.y,(a.h||0)+46,'#9fe',a.hp/a.maxhp,true,34);else if(a.hp<a.maxhp)lab(null,a.x,a.y,52,'#fff',a.hp/a.maxhp,true,24)}
+  for(const t of texts){if(t.z0==null)t.z0=t.y+22;const h=60+(0.6-t.t)*90,s=scr(t.x,h,t.z0);if(!s.ok)continue;
+    ctx.globalAlpha=Math.min(1,t.t*2.5);ctx.font='bold 20px sans-serif';ctx.strokeStyle='#000';ctx.lineWidth=4;ctx.strokeText(t.s,s.x,s.y);ctx.fillStyle=t.c;ctx.fillText(t.s,s.x,s.y);ctx.globalAlpha=1}
+}
+let frameDt=0;
+function render(){
+  const WW=S.world[0],WH=S.world[1];
+  ctx.clearRect(0,0,W,H);
+  render3D(frameDt);drawLabels();
+
+// ---------- HUD ----------
+  ctx.textAlign='right';ctx.fillStyle='#e8c45a';ctx.font='bold 54px serif';ctx.fillText(ko,W-30,70);
+  ctx.font='20px serif';ctx.fillStyle='#ddd';ctx.fillText('KO',W-30,95);
+  if(combo>1){ctx.fillStyle='#fff';ctx.font='bold 34px serif';ctx.fillText(combo+' 连击',W-30,138)}
+  ctx.textAlign='left';ctx.fillStyle='#fff';ctx.font='bold 22px serif';ctx.fillText(P.h.name+'  Lv.'+P.lv,24,36);
+  ctx.fillStyle='#200';ctx.fillRect(24,46,340,16);ctx.fillStyle='#d33';ctx.fillRect(24,46,340*Math.max(0,P.hp)/P.maxhp,16);
+  ctx.strokeStyle='#000';ctx.lineWidth=2;ctx.strokeRect(24,46,340,16);
+  ctx.fillStyle='#012';ctx.fillRect(24,68,340,10);ctx.fillStyle=P.musou>=50?'#6cf':'#38a';ctx.fillRect(24,68,340*P.musou/P.maxMusou,10);ctx.strokeRect(24,68,340,10);
+  ctx.fillStyle='#fff';ctx.font='12px sans-serif';ctx.fillText('无双'+(P.musou>=50?'  [Space 发动]':''),370,77);
+  ctx.textAlign='left';ctx.font='bold 12px sans-serif';
+  ctx.fillStyle=P.drumCd<=0?'#fc4':'#999';ctx.fillText(P.drumCd<=0?'战鼓 [Q] 就绪':'战鼓 '+Math.ceil(P.drumCd)+'s',24,92);
+  ctx.fillStyle=P.mounted?'#9fe':'#bbb';ctx.fillText(P.mounted?`战马 ${Math.max(0,Math.round(P.horseHp))} · [E] 下马`:(P.horseHp<40?'战马休息中…':'[E] 上马'),150,92);
+  ctx.fillStyle=(P.skillCd||0)<=0?'#ffe27a':'#999';ctx.fillText((P.skillCd||0)<=0?`[L] ${P.h.skillName} 就绪`:`${P.h.skillName} ${Math.ceil(P.skillCd)}s`,300,92);
+  {const sa=allies.find(a=>a.strat);ctx.fillStyle=!sa?'#a66':(P.stCd||0)<=0?'#9fe':'#999';ctx.fillText(!sa?'军师阵亡':(P.stCd||0)<=0?`[G] ${sa.name}·计策 就绪`:`${sa.name}·计策 ${Math.ceil(P.stCd)}s`,470,92)}
+  ctx.fillStyle='#ddd';ctx.font='16px serif';
+  const left=camps.filter(c=>c.alive).length;
+  ctx.fillText(`${S.day} · ${S.title}　　目标:${cityObj?(S.defend?`守住城门 · 第 ${G.wave}/5 波`:(cityObj.hp>0?'攻破城门':'讨取 '+S.boss.name)):(bossE?'讨取 '+S.boss.name:`击破敌将(剩余 ${left})`)}　　我军 ${allies.length}${S.siege&&!S.deploy?'　[F] 令攻城器械出动':''}`,24,120);
+  if(cityObj&&cityObj.hp>0){const bw=Math.min(420,W-100),bx=W/2-bw/2;
+    ctx.textAlign='center';ctx.fillStyle='#fff';ctx.font='bold 14px serif';ctx.fillText(cityObj.name+'  '+Math.max(0,Math.round(cityObj.hp))+' / '+cityObj.maxhp,W/2,68);
+    ctx.fillStyle='#012';ctx.fillRect(bx,72,bw,10);ctx.fillStyle=cityObj.ours?'#4af':'#e83';ctx.fillRect(bx,72,bw*Math.max(0,cityObj.hp)/cityObj.maxhp,10);ctx.strokeStyle='#000';ctx.lineWidth=2;ctx.strokeRect(bx,72,bw,10)}
+  const boss=bossE&&bossE.hp>0?bossE:enemies.find(e=>e.type==='officer'&&dist(e,P)<520);
+  if(boss&&boss.hp>0){const bw=Math.min(520,W-100),bx=W/2-bw/2;
+    ctx.textAlign='center';ctx.fillStyle='#fff';ctx.font='bold 18px serif';ctx.fillText(boss.name,W/2,26);
+    ctx.fillStyle='#200';ctx.fillRect(bx,34,bw,12);ctx.fillStyle='#e83';ctx.fillRect(bx,34,bw*boss.hp/boss.maxhp,12);ctx.strokeRect(bx,34,bw,12)}
+  // minimap
+  const mw=190,mh=mw*WH/WW,mx0=W-mw-20,my0=H-mh-20,s=mw/WW;
+  ctx.fillStyle='rgba(0,0,0,.55)';ctx.fillRect(mx0,my0,mw,mh);ctx.strokeStyle='#999';ctx.lineWidth=1;ctx.strokeRect(mx0,my0,mw,mh);
+  if(S.ter){const T_=S.ter;ctx.fillStyle='rgba(40,110,50,.55)';T_.fo.forEach(f=>{ctx.fillStyle=f.st===0?'rgba(40,110,50,.55)':f.st===1?'rgba(230,110,30,.8)':'rgba(60,50,40,.6)';ctx.beginPath();ctx.arc(mx0+f.x*s,my0+f.y*s,f.r*s,0,7);ctx.fill()});
+    ctx.fillStyle='rgba(150,150,140,.95)';T_.mt.forEach(m=>{ctx.beginPath();ctx.arc(mx0+m.x*s,my0+m.y*s,Math.max(1.5,m.r*s),0,7);ctx.fill()});
+    const R=T_.rv;if(R){ctx.strokeStyle='#4aa0e0';ctx.lineWidth=Math.max(2,riverW(R)*s);ctx.beginPath();for(let y=0;y<=WH;y+=60){const x=riverX(R,y);y?ctx.lineTo(mx0+x*s,my0+y*s):ctx.moveTo(mx0+x*s,my0+y*s)}ctx.stroke();ctx.lineWidth=1}}
+  camps.forEach(c=>{ctx.fillStyle=c.alive?'#d55':'#58d';ctx.fillRect(mx0+(c.x-95)*s,my0+(c.y-95)*s,190*s,190*s)});
+  if(S.city){ctx.fillStyle=S.defend?'#4af':'#fa4';ctx.fillRect(mx0+(S.city.cx-S.city.half)*s,my0+(S.city.cy-S.city.half)*s,2*S.city.half*s,2*S.city.half*s)}
+  ctx.fillStyle='#e55';enemies.forEach(e=>{const big=e.big;ctx.fillRect(mx0+e.x*s-(big?2:0.5),my0+e.y*s-(big?2:0.5),big?4:1.5,big?4:1.5)});
+  ctx.fillStyle='#6d8';allies.forEach(a=>ctx.fillRect(mx0+a.x*s-0.5,my0+a.y*s-0.5,1.5,1.5));
+  drops.forEach(d=>{ctx.fillStyle=d.k==='meat'?'#fa5':d.k==='gear'?'#f6f':'#6cf';ctx.fillRect(mx0+d.x*s-1,my0+d.y*s-1,2.5,2.5)});
+  ctx.fillStyle='#ff4';ctx.beginPath();ctx.arc(mx0+P.x*s,my0+P.y*s,3,0,7);ctx.fill();
+  // banner & dialogue
+  if(bannerT>0){ctx.globalAlpha=Math.min(1,bannerT);ctx.textAlign='center';ctx.font='bold 40px serif';ctx.fillStyle='#000';ctx.fillText(bannerS,W/2+2,H*0.25+2);ctx.fillStyle='#e8c45a';ctx.fillText(bannerS,W/2,H*0.25);ctx.globalAlpha=1}
+  if(toast){const w=Math.min(720,W-60),x=W/2-w/2,y=H-110;ctx.globalAlpha=Math.min(1,toast.t);
+    ctx.fillStyle='rgba(15,10,6,.8)';ctx.fillRect(x,y,w,64);ctx.strokeStyle='#e8c45a';ctx.lineWidth=2;ctx.strokeRect(x,y,w,64);
+    ctx.textAlign='left';ctx.fillStyle='#e8c45a';ctx.font='bold 20px serif';ctx.fillText(toast.who,x+16,y+26);
+    ctx.fillStyle='#fff';ctx.font='18px serif';ctx.fillText(toast.text,x+16,y+51);ctx.globalAlpha=1}
+  if(G.paused){ctx.fillStyle='rgba(0,0,0,.5)';ctx.fillRect(0,0,W,H);ctx.fillStyle='#fff';ctx.textAlign='center';ctx.font='bold 48px serif';ctx.fillText('暂停',W/2,H/2)}
+  if(G.over){
+    ctx.fillStyle='rgba(0,0,0,.55)';ctx.fillRect(0,0,W,H);ctx.textAlign='center';
+    ctx.fillStyle=G.over==='win'?'#e8c45a':'#c33';ctx.font='bold 80px serif';
+    ctx.fillText(G.over==='win'?'战 场 制 霸':'败 北',W/2,H/2-10);
+    ctx.fillStyle='#ddd';ctx.font='24px serif';ctx.fillText('按 Enter 继续',W/2,H/2+50);
+  }
+}
+
+// ---------- loop ----------
+function loop(now){
+  const dt=Math.max(0,Math.min(0.05,(now-last)/1000));last=now;
+  if(G.running){
+    if(hitstop>0){hitstop-=dt}
+    else if(!G.paused&&!G.over)update(dt);
+    else if(G.over){fx.forEach(f=>{f.x+=f.vx*dt;f.y+=f.vy*dt;f.t-=dt});fx=fx.filter(f=>f.t>0);if(toast){toast.t-=dt;if(toast.t<=0)toast=null}}
+    frameDt=(G.paused||hitstop>0)?0:dt;
+    render();
+  }
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+showMain();
+</script>
+</body>
+</html>
